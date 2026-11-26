@@ -1,0 +1,1155 @@
+import {
+  canonicalRequest,
+  createRequestKey,
+  isSecureCryptoAvailable,
+  verifyApproval
+} from "./activation.js";
+import {
+  clearCustomTemplate,
+  defaultRegion,
+  getApproval,
+  getRequestKey,
+  getTemplateMode,
+  loadCustomTemplate,
+  normalizeRegion,
+  readRegion,
+  saveCustomTemplate,
+  setApproval,
+  setInstallSeen,
+  setRequestKey,
+  setTemplateMode,
+  writeRegion
+} from "./storage.js";
+import {
+  DEFAULT_REGION,
+  TextFitError,
+  canvasToBlob,
+  detectRegion,
+  downloadBlob,
+  ensureFont,
+  imageFromFile,
+  loadImage,
+  previewCanvas,
+  rasterizeTemplate,
+  renderReceipt,
+  timestampName
+} from "./render.js";
+import { createPdfBlob } from "./pdf.js";
+import {
+  hasInstallPrompt,
+  initInstall,
+  installLeadText,
+  isIOS,
+  isSafari,
+  isStandalone,
+  promptInstall
+} from "./install.js";
+import { buildReceiptText, donationExamples } from "./text.js";
+
+const $ = (id) => document.getElementById(id);
+
+const state = {
+  requestKey: "",
+  approval: "",
+  activated: false,
+  templateCanvas: null,
+  isCustom: false,
+  region: readRegion(),
+  result: null,
+  pngBlob: null,
+  resultVersion: 0,
+  busy: false
+};
+
+let toastTimer = null;
+let modalCleanup = null;
+let dragState = null;
+let regionWorking = null;
+
+async function boot() {
+  try {
+    await init();
+  } catch (error) {
+    showActivation();
+    showActivationError("ඇප් එක ආරම්භ කිරීමේ දෝෂයක්: " + (error && error.message ? error.message : "unknown"));
+  }
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", boot);
+} else {
+  boot();
+}
+
+async function init() {
+  setupStaticEvents();
+  initInstall({
+    onChange: updateInstallButton,
+    onInstalled: () => {
+      closeModal();
+      updateInstallButton();
+      toast("ඇප් එක Home Screen එකට එකතු විය.");
+    }
+  });
+  updateInstallButton();
+  registerServiceWorker();
+  populateDonationHelp();
+  await ensureFont();
+
+  if (!isSecureCryptoAvailable()) {
+    showActivation();
+    $("requestKey").textContent = "—";
+    showActivationError("සක්‍රීය කිරීමට HTTPS හෝ localhost අවශ්‍යයි. මෙම පිටුව HTTPS සහිතව host කරන්න.");
+    $("activateBtn").disabled = true;
+    $("copyRequestBtn").disabled = true;
+    $("shareRequestBtn").disabled = true;
+    return;
+  }
+
+  try {
+    state.requestKey = await ensureRequestKey();
+  } catch (error) {
+    showActivation();
+    showActivationError("Request Key සෑදීමේ දෝෂයක්: " + (error.message || "Web Crypto"));
+    $("activateBtn").disabled = true;
+    return;
+  }
+  $("requestKey").textContent = state.requestKey;
+
+  const canonical = await canonicalRequest(state.requestKey);
+  const storedApproval = getApproval();
+  state.approval = storedApproval;
+  state.activated = Boolean(canonical && storedApproval && await verifyApproval(canonical, storedApproval));
+
+  if (state.activated) {
+    showMain();
+    await loadTemplate();
+    return;
+  }
+
+  if (await consumeTransfer()) {
+    showMain();
+    await loadTemplate();
+    return;
+  }
+
+  showActivation();
+}
+
+const TRANSFER_COOKIE = "pnm_transfer";
+const TRANSFER_CODE_PREFIX = "PNMT1.";
+
+function encodeTransfer(requestKey, approval) {
+  const payload = JSON.stringify({ k: requestKey, a: approval });
+  return btoa(payload).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function transferCodeValue() {
+  if (!state.activated || !state.requestKey || !state.approval) return "";
+  return TRANSFER_CODE_PREFIX + encodeTransfer(state.requestKey, state.approval);
+}
+
+function bindTransferCodeCopy() {
+  const button = $("copyTransferCodeBtn");
+  if (!button) return;
+  button.addEventListener("click", () => {
+    const field = $("transferCodeValue");
+    copyText(field ? field.value : transferCodeValue(), "Transfer code copy කරන ලදී.");
+  });
+}
+
+function transferCodeBlock() {
+  if (!isIOS() || !state.activated) return "";
+  return [
+    "<details class=\"transfer-save\">",
+    "<summary>Activation එක වෙනත් Home Screen install එකකට රැගෙන යාමට transfer code</summary>",
+    "<p class=\"hint\">iPhone storage වෙන්ව පවතින අවස්ථාවක, මෙම code එක අලුත් Home Screen app එකේ <b>Transfer code</b> කොටුවට paste කරන්න. එය අලුත් approval එකක් නොවේ.</p>",
+    "<textarea id=\"transferCodeValue\" class=\"transfer-code\" rows=\"3\" readonly>", transferCodeValue(), "</textarea>",
+    "<button class=\"btn btn-quiet btn-small\" id=\"copyTransferCodeBtn\" type=\"button\">Transfer code copy කරන්න</button>",
+    "</details>"
+  ].join("");
+}
+
+function decodeTransfer(token) {
+  try {
+    let value = String(token || "").trim().replace(/\s+/g, "");
+    if (value.startsWith(TRANSFER_CODE_PREFIX)) value = value.slice(TRANSFER_CODE_PREFIX.length);
+    const normalized = value.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4);
+    const parsed = JSON.parse(atob(padded));
+    if (!parsed || typeof parsed.k !== "string" || typeof parsed.a !== "string") return null;
+    return parsed;
+  } catch (error) {
+    return null;
+  }
+}
+
+/**
+ * iOS home-screen web apps do not share localStorage with Safari. To keep the
+ * one-time activation after installation, the approved key pair is carried in
+ * the URL fragment and in a first-party cookie (which iOS 17.2+ copies when a
+ * Home Screen app is created). It is read once and verified again on launch.
+ */
+function writeTransfer(requestKey, approval) {
+  // Desktop/Android share storage with the installed app; only iOS needs the bridge.
+  if (isStandalone() || !isIOS()) return;
+  try {
+    const token = encodeTransfer(requestKey, approval);
+    const base = location.pathname + location.search;
+    if (history.replaceState) history.replaceState(null, "", base + "#pnm=" + token);
+    const secure = location.protocol === "https:" ? "; Secure" : "";
+    document.cookie = TRANSFER_COOKIE + "=" + token + "; Path=/; Max-Age=604800; SameSite=Strict" + secure;
+  } catch (error) {
+    // The in-browser activation still works without the transfer bridge.
+  }
+}
+
+function readTransferCookie() {
+  try {
+    const prefix = TRANSFER_COOKIE + "=";
+    const found = document.cookie.split("; ").find((part) => part.startsWith(prefix));
+    return found ? found.slice(prefix.length) : "";
+  } catch (error) {
+    return "";
+  }
+}
+
+function readTransferHash() {
+  try {
+    const params = new URLSearchParams(location.hash.replace(/^#/, ""));
+    return params.get("pnm") || "";
+  } catch (error) {
+    return "";
+  }
+}
+
+async function consumeTransfer() {
+  const candidates = [readTransferHash(), readTransferCookie()];
+  for (const token of candidates) {
+    if (!token) continue;
+    const data = decodeTransfer(token);
+    if (!data) continue;
+    const canonical = await canonicalRequest(data.k);
+    if (!canonical) continue;
+    if (!await verifyApproval(canonical, data.a)) continue;
+    state.requestKey = canonical;
+    state.approval = data.a;
+    state.activated = true;
+    setRequestKey(canonical);
+    setApproval(data.a);
+    $("requestKey").textContent = canonical;
+    if (isStandalone()) {
+      clearTransferHash();
+      clearTransferCookie();
+    } else {
+      writeTransfer(canonical, data.a);
+    }
+    return true;
+  }
+  return false;
+}
+
+function clearTransferHash() {
+  try {
+    history.replaceState(null, "", location.pathname + location.search);
+  } catch (error) {
+    // Ignore history restrictions.
+  }
+}
+
+function clearTransferCookie() {
+  try {
+    const secure = location.protocol === "https:" ? "; Secure" : "";
+    document.cookie = TRANSFER_COOKIE + "=; Path=/; Max-Age=0; SameSite=Strict" + secure;
+  } catch (error) {
+    // Ignore cookie restrictions.
+  }
+}
+
+function cleanAppUrl() {
+  return location.origin + location.pathname + location.search;
+}
+
+async function ensureRequestKey() {
+  const stored = getRequestKey();
+  if (stored) {
+    const canonical = await canonicalRequest(stored);
+    if (canonical) {
+      setRequestKey(canonical);
+      return canonical;
+    }
+  }
+  const key = await createRequestKey();
+  const saved = setRequestKey(key);
+  if (!saved) {
+    toast("Request Key එක මෙම session එකේ පමණි; browser storage අවහිරයි.");
+  }
+  return key;
+}
+
+function setupStaticEvents() {
+  $("receiptForm").addEventListener("submit", onGenerate);
+  $("copyRequestBtn").addEventListener("click", () => copyText(state.requestKey, "Request Key copy කරන ලදී."));
+  $("shareRequestBtn").addEventListener("click", shareRequestKey);
+  $("pasteApprovalBtn").addEventListener("click", pasteApproval);
+  $("activateBtn").addEventListener("click", activate);
+  $("restoreTransferBtn").addEventListener("click", restoreTransfer);
+  $("approvalInput").addEventListener("input", hideActivationError);
+  $("transferInput").addEventListener("input", hideTransferError);
+  $("uploadTemplateBtn").addEventListener("click", () => $("templateInput").click());
+  $("templateInput").addEventListener("change", onTemplatePicked);
+  $("defaultTemplateBtn").addEventListener("click", resetTemplate);
+  $("editRegionBtn").addEventListener("click", openRegionEditor);
+  $("savePngBtn").addEventListener("click", savePng);
+  $("savePdfBtn").addEventListener("click", savePdf);
+  $("whatsappBtn").addEventListener("click", shareWhatsApp);
+  $("shareBtn").addEventListener("click", sharePoster);
+  $("printBtn").addEventListener("click", printPoster);
+  $("editBtn").addEventListener("click", editReceipt);
+  $("headerInstallBtn").addEventListener("click", showInstallGuide);
+  $("manualParagraph").addEventListener("input", updateManualCount);
+  window.addEventListener("online", updateNetworkBadge);
+  window.addEventListener("offline", updateNetworkBadge);
+  updateNetworkBadge();
+}
+
+function populateDonationHelp() {
+  const host = $("donationHelp");
+  host.innerHTML = "";
+  for (const example of donationExamples()) {
+    const row = document.createElement("p");
+    row.textContent = example;
+    host.appendChild(row);
+  }
+}
+
+function updateManualCount() {
+  const value = $("manualParagraph").value;
+  $("manualCount").textContent = value.length + " / 1400";
+}
+
+function updateNetworkBadge() {
+  const badge = $("networkBadge");
+  if (!badge) return;
+  const online = navigator.onLine;
+  badge.textContent = online ? "Offline-ready" : "Offline";
+  badge.className = "network-badge " + (online ? "" : "is-offline");
+}
+
+function showActivation() {
+  $("activationView").hidden = false;
+  $("mainView").hidden = true;
+  window.scrollTo({ top: 0, behavior: "auto" });
+}
+
+function showMain() {
+  $("activationView").hidden = true;
+  $("mainView").hidden = false;
+  window.scrollTo({ top: 0, behavior: "auto" });
+}
+
+function showActivationError(message) {
+  const error = $("activationError");
+  error.textContent = message;
+  error.hidden = false;
+}
+
+function hideActivationError() {
+  $("activationError").hidden = true;
+}
+
+function showTransferError(message) {
+  const error = $("transferError");
+  error.textContent = message;
+  error.hidden = false;
+}
+
+function hideTransferError() {
+  $("transferError").hidden = true;
+}
+
+async function copyText(value, message) {
+  if (!value) return false;
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(value);
+    } else {
+      fallbackCopy(value);
+    }
+    toast(message || "Copy කරන ලදී.");
+    return true;
+  } catch (error) {
+    try {
+      fallbackCopy(value);
+      toast(message || "Copy කරන ලදී.");
+      return true;
+    } catch (fallbackError) {
+      toast("Copy කිරීමට නොහැක. Key එක අතින් තෝරන්න.");
+      return false;
+    }
+  }
+}
+
+function fallbackCopy(value) {
+  const area = document.createElement("textarea");
+  area.value = value;
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.left = "-9999px";
+  area.style.top = "0";
+  document.body.appendChild(area);
+  area.select();
+  area.setSelectionRange(0, value.length);
+  const ok = document.execCommand("copy");
+  area.remove();
+  if (!ok) throw new Error("copy failed");
+}
+
+async function shareRequestKey() {
+  if (!state.requestKey) return;
+  const text = "පුණ්‍යානුමෝදනා ඇප් එක සක්‍රීය කිරීමට මගේ Request Key එක:\n" + state.requestKey;
+  if (navigator.share) {
+    try {
+      await navigator.share({ title: "පුණ්‍යානුමෝදනා Request Key", text });
+      return;
+    } catch (error) {
+      if (error && error.name === "AbortError") return;
+    }
+  }
+  await copyText(state.requestKey, "Request Key copy කරන ලදී. WhatsApp එකෙන් යවන්න.");
+}
+
+async function pasteApproval() {
+  try {
+    if (!navigator.clipboard || !window.isSecureContext) throw new Error("clipboard unavailable");
+    const value = await navigator.clipboard.readText();
+    if (!value) {
+      toast("Clipboard එක හිස්ය.");
+      return;
+    }
+    $("approvalInput").value = value.trim();
+    hideActivationError();
+    toast("Approve Key paste කරන ලදී.");
+  } catch (error) {
+    toast("Paste කිරීමට නොහැක. Approve Key එක අතින් paste කරන්න.");
+    $("approvalInput").focus();
+  }
+}
+
+async function activate() {
+  if (!isSecureCryptoAvailable()) {
+    showActivationError("සක්‍රීය කිරීමට HTTPS හෝ localhost අවශ්‍යයි.");
+    return;
+  }
+  const entered = $("approvalInput").value.trim();
+  if (!entered) {
+    showActivationError("Admin App එකෙන් ලැබුණු Approve Key එක paste කරන්න.");
+    $("approvalInput").focus();
+    return;
+  }
+  hideActivationError();
+  setBusy(true, "Approve Key එක පරීක්ෂා කරමින්...");
+  try {
+    const canonical = await canonicalRequest(state.requestKey);
+    if (!canonical) throw new Error("Request Key එක වලංගු නැත");
+    const valid = await verifyApproval(canonical, entered);
+    if (!valid) {
+      showActivationError("Approve Key එක වැරදිය හෝ මෙම Request Key එකට අයත් නොවේ. නැවත පරීක්ෂා කරන්න.");
+      return;
+    }
+    const normalized = entered.replace(/\s+/g, "");
+    state.approval = normalized;
+    setApproval(normalized);
+    writeTransfer(state.requestKey, normalized);
+    state.activated = true;
+    showMain();
+    await loadTemplate();
+    setBusy(false);
+    showSuccessModal();
+  } catch (error) {
+    showActivationError(error.message || "සක්‍රීය කිරීමේ දෝෂයක්.");
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function restoreTransfer() {
+  if (!isSecureCryptoAvailable()) {
+    showTransferError("Activation restore කිරීමට HTTPS හෝ localhost අවශ්‍යයි.");
+    return;
+  }
+  const raw = $("transferInput").value.trim();
+  if (!raw) {
+    showTransferError("Transfer code එක paste කරන්න.");
+    $("transferInput").focus();
+    return;
+  }
+  hideTransferError();
+  setBusy(true, "Transfer code එක පරීක්ෂා කරමින්...");
+  try {
+    const data = decodeTransfer(raw);
+    if (!data) throw new Error("Transfer code එක වලංගු නැත.");
+    const canonical = await canonicalRequest(data.k);
+    if (!canonical) throw new Error("Transfer code එකේ Request Key එක වලංගු නැත.");
+    if (!await verifyApproval(canonical, data.a)) throw new Error("Transfer code එකේ Approve Key එක තහවුරු නොවේ.");
+    state.requestKey = canonical;
+    state.approval = data.a;
+    state.activated = true;
+    setRequestKey(canonical);
+    setApproval(data.a);
+    $("requestKey").textContent = canonical;
+    writeTransfer(canonical, data.a);
+    showMain();
+    await loadTemplate();
+    toast("Activation එක ප්‍රතිස්ථාපනය විය.");
+  } catch (error) {
+    showTransferError(error.message || "Transfer code එක ප්‍රතිස්ථාපනය කළ නොහැක.");
+  } finally {
+    setBusy(false);
+  }
+}
+
+function updateInstallButton() {
+  const button = $("headerInstallBtn");
+  if (!button) return;
+  if (isStandalone()) {
+    button.hidden = true;
+    return;
+  }
+  button.hidden = false;
+  button.textContent = isIOS() ? "Install (iOS)" : "Install App";
+  button.title = installLeadText();
+}
+
+async function loadTemplate() {
+  let canvas = null;
+  let custom = false;
+  if (getTemplateMode() === "custom") {
+    const blob = await loadCustomTemplate();
+    if (blob) {
+      let url = "";
+      try {
+        url = URL.createObjectURL(blob);
+        const image = await loadImage(url);
+        canvas = rasterizeTemplate(image, false);
+        custom = true;
+      } catch (error) {
+        canvas = null;
+      } finally {
+        if (url) URL.revokeObjectURL(url);
+      }
+    }
+  }
+  if (!canvas) {
+    try {
+      const image = await loadImage("assets/template.png");
+      canvas = rasterizeTemplate(image, true);
+      custom = false;
+      if (getTemplateMode() === "custom") setTemplateMode("builtin");
+    } catch (error) {
+      $("templateName").textContent = "පෝස්ටරය load කළ නොහැක";
+      showToast("Template එක load කිරීමේ දෝෂයක්.");
+      return;
+    }
+  }
+  state.templateCanvas = canvas;
+  state.isCustom = custom;
+  state.region = readRegion();
+  renderTemplatePreview();
+}
+
+function renderTemplatePreview() {
+  const canvas = $("templatePreview");
+  if (!state.templateCanvas) {
+    canvas.width = 1;
+    canvas.height = 1;
+    return;
+  }
+  const preview = previewCanvas(state.templateCanvas, 900);
+  canvas.width = preview.width;
+  canvas.height = preview.height;
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(preview, 0, 0);
+  updateRegionOverlay();
+  updateTemplateMeta();
+}
+
+function updateRegionOverlay() {
+  const overlay = $("regionOverlay");
+  const region = normalizeRegion(state.region || DEFAULT_REGION);
+  overlay.style.left = (region.left * 100) + "%";
+  overlay.style.top = (region.top * 100) + "%";
+  overlay.style.width = ((region.right - region.left) * 100) + "%";
+  overlay.style.height = ((region.bottom - region.top) * 100) + "%";
+  overlay.classList.toggle("is-tight", region.right - region.left < 0.35);
+}
+
+function updateTemplateMeta() {
+  if (!state.templateCanvas) return;
+  const name = state.isCustom ? "ඔබගේ template එක" : "සාමාන්‍ය පෝස්ටරය";
+  $("templateName").textContent = name;
+  $("templateSize").textContent = state.templateCanvas.width + " × " + state.templateCanvas.height + " px";
+}
+
+async function onTemplatePicked(event) {
+  const input = event.target;
+  const file = input.files && input.files[0];
+  if (!file) return;
+  if (!file.type || !file.type.startsWith("image/")) {
+    showToast("කරුණාකර රූප ගොනුවක් තෝරන්න.");
+    input.value = "";
+    return;
+  }
+  setBusy(true, "Template එක සකසමින්...");
+  try {
+    const image = await imageFromFile(file);
+    const canvas = rasterizeTemplate(image, false);
+    const detected = detectRegion(canvas);
+    const blob = await canvasToBlob(canvas, "image/png");
+    const saved = await saveCustomTemplate(blob);
+    if (saved) setTemplateMode("custom");
+    state.templateCanvas = canvas;
+    state.isCustom = true;
+    state.region = detected;
+    writeRegion(detected);
+    renderTemplatePreview();
+    showToast(saved
+      ? "Template එක සුරකින ලදී. පෙළ ස්ථානය අවශ්‍ය නම් සකසන්න."
+      : "Template එක මෙම session එකේ පමණි; browser storage අවහිරයි.");
+  } catch (error) {
+    showToast(error.message || "Template එක load කිරීමට නොහැක.");
+  } finally {
+    input.value = "";
+    setBusy(false);
+  }
+}
+
+async function resetTemplate() {
+  await clearCustomTemplate();
+  setTemplateMode("builtin");
+  state.region = defaultRegion();
+  writeRegion(state.region);
+  await loadTemplate();
+  showToast("සාමාන්‍ය පෝස්ටරය යොදා ගන්නා ලදී.");
+}
+
+function openRegionEditor() {
+  if (!state.templateCanvas) {
+    showToast("පළමුව template එක load කරන්න.");
+    return;
+  }
+  const preview = previewCanvas(state.templateCanvas, 1000);
+  const html = [
+    "<p class=\"eyebrow\">පෙළ ස්ථානය</p>",
+    "<h2>පෙළ තබන කොටුව සකසන්න</h2>",
+    "<p class=\"modal-lede\">කොටුව ඇතුළතින් අදින්න. මුල් කොන් 4න් ප්‍රමාණය වෙනස් කරන්න. පෙළ මෙම කොටුව තුළම රැඳේ.</p>",
+    "<div class=\"region-stage\"><canvas id=\"regionCanvas\"></canvas>",
+    "<div id=\"regionBox\" class=\"region-box\">",
+    "<span class=\"region-label\">පෙළ</span>",
+    "<i class=\"region-handle nw\" data-handle=\"nw\"></i>",
+    "<i class=\"region-handle ne\" data-handle=\"ne\"></i>",
+    "<i class=\"region-handle sw\" data-handle=\"sw\"></i>",
+    "<i class=\"region-handle se\" data-handle=\"se\"></i>",
+    "</div></div>",
+    "<p class=\"hint\">උඩ/පහළ හෝ දකුණ/වම අදින්න. සුරකින්න ඔබන විට මෙම ස්ථානය මතක තබා ගනී.</p>",
+    "<div class=\"modal-actions\"><button class=\"btn btn-quiet\" data-close>අවලංගු</button><button class=\"btn btn-primary\" id=\"saveRegionBtn\">සුරකින්න</button></div>"
+  ].join("");
+  const modal = openModal(html, { wide: true });
+  const canvas = $("regionCanvas");
+  canvas.width = preview.width;
+  canvas.height = preview.height;
+  canvas.getContext("2d").drawImage(preview, 0, 0);
+  regionWorking = { ...normalizeRegion(state.region || DEFAULT_REGION) };
+  const box = $("regionBox");
+  const stage = canvas.parentElement;
+  const paint = () => {
+    box.style.left = (regionWorking.left * 100) + "%";
+    box.style.top = (regionWorking.top * 100) + "%";
+    box.style.width = ((regionWorking.right - regionWorking.left) * 100) + "%";
+    box.style.height = ((regionWorking.bottom - regionWorking.top) * 100) + "%";
+  };
+  paint();
+  box.addEventListener("pointerdown", (event) => {
+    if (event.button != null && event.button !== 0) return;
+    const handle = event.target && event.target.dataset ? event.target.dataset.handle : "";
+    dragState = {
+      handle: handle || "move",
+      startX: event.clientX,
+      startY: event.clientY,
+      start: { ...regionWorking }
+    };
+    box.setPointerCapture(event.pointerId);
+    event.preventDefault();
+  });
+  box.addEventListener("pointermove", (event) => {
+    if (!dragState) return;
+    const rect = stage.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const dx = (event.clientX - dragState.startX) / rect.width;
+    const dy = (event.clientY - dragState.startY) / rect.height;
+    regionWorking = resizeRegion(dragState.start, dragState.handle, dx, dy);
+    paint();
+  });
+  const endDrag = (event) => {
+    if (!dragState) return;
+    dragState = null;
+    try { box.releasePointerCapture(event.pointerId); } catch (error) { /* already released */ }
+  };
+  box.addEventListener("pointerup", endDrag);
+  box.addEventListener("pointercancel", endDrag);
+  $("saveRegionBtn").addEventListener("click", () => {
+    state.region = normalizeRegion(regionWorking);
+    writeRegion(state.region);
+    updateRegionOverlay();
+    modal.close();
+    showToast("පෙළ ස්ථානය සුරකින ලදී.");
+  });
+}
+
+function resizeRegion(start, handle, dx, dy) {
+  const minWidth = 0.18;
+  const minHeight = 0.07;
+  const next = { ...start };
+  if (handle === "move") {
+    const width = start.right - start.left;
+    const height = start.bottom - start.top;
+    next.left = Math.min(Math.max(start.left + dx, 0), 1 - width);
+    next.top = Math.min(Math.max(start.top + dy, 0), 1 - height);
+    next.right = next.left + width;
+    next.bottom = next.top + height;
+    return next;
+  }
+  if (handle.indexOf("w") >= 0) {
+    next.left = Math.min(Math.max(start.left + dx, 0), start.right - minWidth);
+  }
+  if (handle.indexOf("e") >= 0) {
+    next.right = Math.max(Math.min(start.right + dx, 1), start.left + minWidth);
+  }
+  if (handle.indexOf("n") >= 0) {
+    next.top = Math.min(Math.max(start.top + dy, 0), start.bottom - minHeight);
+  }
+  if (handle.indexOf("s") >= 0) {
+    next.bottom = Math.max(Math.min(start.bottom + dy, 1), start.top + minHeight);
+  }
+  return next;
+}
+
+function setFieldError(inputId, errorId, message) {
+  const input = $(inputId);
+  const error = $(errorId);
+  if (input) input.setAttribute("aria-invalid", "true");
+  if (error) {
+    error.textContent = message;
+    error.hidden = false;
+  }
+}
+
+function clearFieldErrors() {
+  for (const pair of [["donorName", "nameError"], ["donation", "donationError"]]) {
+    const input = $(pair[0]);
+    const error = $(pair[1]);
+    if (input) input.removeAttribute("aria-invalid");
+    if (error) {
+      error.hidden = true;
+      error.textContent = "";
+    }
+  }
+  $("generateError").hidden = true;
+  $("generateError").textContent = "";
+}
+
+function showGenerateError(message) {
+  const error = $("generateError");
+  error.textContent = message;
+  error.hidden = false;
+}
+
+async function onGenerate(event) {
+  event.preventDefault();
+  clearFieldErrors();
+  const name = $("donorName").value.trim();
+  const donation = $("donation").value.trim();
+  const gender = document.querySelector("input[name=gender]:checked");
+  const female = gender ? gender.value === "female" : false;
+  const manual = $("manualParagraph").value.trim();
+  let valid = true;
+  if (!name) {
+    setFieldError("donorName", "nameError", "දායකයාගේ නම ඇතුළත් කරන්න.");
+    valid = false;
+  }
+  if (!donation) {
+    setFieldError("donation", "donationError", "දායකත්වය ඇතුළත් කරන්න.");
+    valid = false;
+  }
+  if (!gender) {
+    showGenerateError("කරුණාකර පිරිමි හෝ ගැහැණු තෝරන්න.");
+    valid = false;
+  }
+  if (!valid) {
+    const target = !name ? $("donorName") : !donation ? $("donation") : $("genderMale");
+    target.focus();
+    return;
+  }
+  if (!state.templateCanvas) await loadTemplate();
+  if (!state.templateCanvas) {
+    showGenerateError("Template එක load කළ නොහැක. නැවත උත්සාහ කරන්න.");
+    return;
+  }
+
+  setBusy(true, "පුණ්‍යානුමෝදනා පත සකසමින්...");
+  try {
+    await ensureFont();
+    await nextPaint();
+    const text = buildReceiptText({ name, donation, female, manualParagraph: manual });
+    const rendered = renderReceipt(state.templateCanvas, state.region, text);
+    state.result = rendered;
+    state.pngBlob = null;
+    state.resultVersion += 1;
+    const version = state.resultVersion;
+    const target = $("resultCanvas");
+    target.width = rendered.canvas.width;
+    target.height = rendered.canvas.height;
+    const ctx = target.getContext("2d");
+    ctx.drawImage(rendered.canvas, 0, 0);
+    $("resultView").hidden = false;
+    $("resultInfo").textContent = rendered.layout.lines.length + " පේළි · " +
+      rendered.layout.size + "px · " + (rendered.color === "#4A2110" ? "තද පෙළ" : "ලා පෙළ");
+    setBusy(false);
+    $("resultView").scrollIntoView({ behavior: "smooth", block: "start" });
+    showToast("පත සාදන ලදී. PNG, PDF හෝ share භාවිත කරන්න.");
+    preparePng(rendered, version);
+  } catch (error) {
+    $("resultView").hidden = true;
+    if (error instanceof TextFitError) showGenerateError(error.message);
+    else showGenerateError(error.message || "පත සෑදීමේ දෝෂයක්.");
+    showToast("පත සෑදීමට නොහැක. විස්තර බලන්න.");
+  } finally {
+    setBusy(false);
+  }
+}
+
+function nextPaint() {
+  return new Promise((resolve) => {
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      resolve();
+    };
+    requestAnimationFrame(() => requestAnimationFrame(finish));
+    window.setTimeout(finish, 120);
+  });
+}
+
+async function preparePng(result, version) {
+  try {
+    const blob = await canvasToBlob(result.canvas, "image/png");
+    if (state.resultVersion === version && state.result === result) state.pngBlob = blob;
+  } catch (error) {
+    // The save/share action will try again and report a useful error.
+  }
+}
+
+async function ensurePng() {
+  if (!state.result) throw new Error("පළමුව පතක් සාදන්න.");
+  if (state.pngBlob) return state.pngBlob;
+  const version = state.resultVersion;
+  const blob = await canvasToBlob(state.result.canvas, "image/png");
+  if (version === state.resultVersion) state.pngBlob = blob;
+  return blob;
+}
+
+async function savePng() {
+  if (!state.result) return;
+  setBusy(true, "PNG සකසමින්...");
+  try {
+    const blob = await ensurePng();
+    downloadBlob(blob, timestampName("png"));
+    showToast("PNG බාගත කිරීම ආරම්භ විය. Photos/Files තුළ සුරකින්න.");
+  } catch (error) {
+    showToast(error.message || "PNG සැකසීමට නොහැක.");
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function savePdf() {
+  if (!state.result) return;
+  setBusy(true, "PDF සකසමින්...");
+  try {
+    await nextPaint();
+    const blob = await createPdfBlob(state.result.canvas, 0.95);
+    downloadBlob(blob, timestampName("pdf"));
+    showToast("A4 PDF බාගත කිරීම ආරම්භ විය.");
+  } catch (error) {
+    showToast(error.message || "PDF සැකසීමට නොහැක.");
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function sharePoster() {
+  if (!state.result) return;
+  try {
+    const blob = await ensurePng();
+    const file = new File([blob], timestampName("png"), { type: "image/png" });
+    const text = "පුණ්‍යානුමෝදනා පත";
+    let canShareFile = false;
+    try {
+      canShareFile = Boolean(navigator.canShare && navigator.canShare({ files: [file] }));
+    } catch (error) {
+      canShareFile = false;
+    }
+    if (canShareFile) {
+      await navigator.share({ files: [file], title: "පුණ්‍යානුමෝදනා පත", text });
+      return;
+    }
+    downloadBlob(blob, file.name);
+    showToast("Share sheet එකේ ගොනු සහාය නැත. PNG බාගත කළා; WhatsApp එකෙන් අමුණන්න.");
+  } catch (error) {
+    if (error && error.name === "AbortError") return;
+    showToast(error.message || "Share කිරීමට නොහැක.");
+  }
+}
+
+async function shareWhatsApp() {
+  if (!state.result) return;
+  try {
+    const blob = await ensurePng();
+    const file = new File([blob], timestampName("png"), { type: "image/png" });
+    let canShareFile = false;
+    try {
+      canShareFile = Boolean(navigator.canShare && navigator.canShare({ files: [file] }));
+    } catch (error) {
+      canShareFile = false;
+    }
+    if (canShareFile) {
+      await navigator.share({ files: [file], title: "පුණ්‍යානුමෝදනා පත", text: "පුණ්‍යානුමෝදනා පත" });
+      return;
+    }
+    downloadBlob(blob, file.name);
+    showToast("WhatsApp යෙදුමෙන් PNG එක අමුණන්න. ගොනුව බාගත කළා.");
+  } catch (error) {
+    if (error && error.name === "AbortError") return;
+    showToast(error.message || "WhatsApp share කිරීමට නොහැක.");
+  }
+}
+
+async function printPoster() {
+  if (!state.result) return;
+  setBusy(true, "මුද්‍රණය සකසමින්...");
+  try {
+    const image = $("printImage");
+    image.src = state.result.canvas.toDataURL("image/png");
+    if (image.decode) {
+      try {
+        await Promise.race([
+          image.decode(),
+          new Promise((resolve) => window.setTimeout(resolve, 300))
+        ]);
+      } catch (error) { /* print still works on most browsers */ }
+    }
+    setBusy(false);
+    window.print();
+  } catch (error) {
+    setBusy(false);
+    showToast("මුද්‍රණය සැකසීමට නොහැක.");
+  }
+}
+
+function editReceipt() {
+  $("receiptForm").scrollIntoView({ behavior: "smooth", block: "start" });
+  window.setTimeout(() => $("donorName").focus(), 350);
+}
+
+function setBusy(on, message) {
+  state.busy = Boolean(on);
+  const busy = $("busy");
+  busy.hidden = !on;
+  busy.setAttribute("aria-hidden", on ? "false" : "true");
+  if (message) $("busyText").textContent = message;
+  document.body.setAttribute("aria-busy", on ? "true" : "false");
+}
+
+function showToast(message) {
+  const toast = $("toast");
+  toast.textContent = message;
+  toast.classList.add("is-visible");
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => toast.classList.remove("is-visible"), 4200);
+}
+
+function toast(message) {
+  showToast(message);
+}
+
+function registerServiceWorker() {
+  if (!("serviceWorker" in navigator) || location.protocol === "file:") return;
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("./sw.js").catch(() => {
+      // Offline installation is unavailable if the host blocks service workers.
+    });
+  });
+}
+
+function openModal(html, { wide = false } = {}) {
+  closeModal();
+  const root = $("modalRoot");
+  const previousFocus = document.activeElement;
+  const backdrop = document.createElement("div");
+  backdrop.className = "modal-backdrop";
+  const panel = document.createElement("div");
+  panel.className = "modal-panel" + (wide ? " modal-wide" : "");
+  panel.setAttribute("role", "dialog");
+  panel.setAttribute("aria-modal", "true");
+  const closeButton = document.createElement("button");
+  closeButton.type = "button";
+  closeButton.className = "modal-close";
+  closeButton.setAttribute("aria-label", "වසන්න");
+  closeButton.innerHTML = "&times;";
+  panel.appendChild(closeButton);
+  const body = document.createElement("div");
+  body.className = "modal-body";
+  body.innerHTML = html;
+  panel.appendChild(body);
+  backdrop.appendChild(panel);
+  root.appendChild(backdrop);
+  document.body.classList.add("modal-open");
+  requestAnimationFrame(() => backdrop.classList.add("is-visible"));
+
+  const onKey = (event) => {
+    if (event.key === "Escape") close();
+  };
+  const close = () => {
+    if (!backdrop.isConnected) return;
+    backdrop.classList.remove("is-visible");
+    document.removeEventListener("keydown", onKey);
+    document.body.classList.remove("modal-open");
+    root.innerHTML = "";
+    modalCleanup = null;
+    if (previousFocus && typeof previousFocus.focus === "function" && previousFocus.isConnected) {
+      previousFocus.focus();
+    }
+  };
+  document.addEventListener("keydown", onKey);
+  modalCleanup = close;
+  closeButton.addEventListener("click", close);
+  panel.querySelectorAll("[data-close]").forEach((element) => {
+    element.addEventListener("click", close);
+  });
+  backdrop.addEventListener("click", (event) => {
+    if (event.target === backdrop) close();
+  });
+  panel.setAttribute("tabindex", "-1");
+  window.setTimeout(() => {
+    panel.focus({ preventScroll: true });
+  }, 40);
+  return { backdrop, panel, body, close };
+}
+
+function closeModal() {
+  if (modalCleanup) modalCleanup();
+}
+
+function showSuccessModal() {
+  ensureTransfer();
+  setInstallSeen();
+  const standalone = isStandalone();
+  const primaryText = standalone
+    ? "ඇප් එක භාවිත කරන්න"
+    : isIOS() ? "Home Screen එකට එකතු කරන්න" : "Install App";
+  const hint = standalone
+    ? "ඔබ දැන් installed app එකක් ලෙස භාවිත කරමින් සිටී."
+    : isIOS()
+      ? "iPhone එකේ Safari මගින් Share → Add to Home Screen අවශ්‍ය වේ."
+      : "Chrome එකේ Install prompt එක හෝ browser menu එක භාවිත කරන්න.";
+  const html = [
+    "<div class=\"success-mark\" aria-hidden=\"true\">✓</div>",
+    "<p class=\"eyebrow\">සක්‍රීය කිරීම සාර්ථකයි</p>",
+    "<h2>ඔබගේ ඇප් එක සූදානම්!</h2>",
+    "<p class=\"modal-lede\">Approve Key එක තහවුරු විය. දැන් ඔබට පුණ්‍යානුමෝදනා පත් සෑදිය හැක. නැවත approve කිරීමක් අවශ්‍ය නැත.</p>",
+    standalone ? "" : "<div class=\"install-banner\"><img src=\"icons/icon-192.png\" alt=\"\" width=\"56\" height=\"56\"><div><strong>Home Screen එකට එකතු කරගන්න</strong><span>" + installLeadText() + "</span></div></div>",
+    transferCodeBlock(),
+    "<div class=\"modal-actions\"><button class=\"btn btn-primary\" id=\"popupInstallBtn\">", primaryText, "</button>",
+    "<button class=\"btn btn-quiet\" data-close>පසුව</button></div>",
+    "<p class=\"hint\">", hint, "</p>"
+  ].join("");
+  const modal = openModal(html);
+  bindTransferCodeCopy();
+  $("popupInstallBtn").addEventListener("click", async () => {
+    if (standalone) {
+      modal.close();
+      return;
+    }
+    if (hasInstallPrompt() && !isIOS()) {
+      const result = await promptInstall();
+      if (result.outcome === "accepted") {
+        modal.close();
+        showToast("ඇප් එක install කරමින්...");
+        return;
+      }
+    }
+    showInstallGuide();
+  });
+}
+
+function ensureTransfer() {
+  if (state.activated && state.requestKey && state.approval) {
+    writeTransfer(state.requestKey, state.approval);
+  }
+}
+
+function showInstallGuide() {
+  ensureTransfer();
+  if (isStandalone()) {
+    showToast("ඇප් එක දැනටමත් Home Screen එකේ ඇත.");
+    updateInstallButton();
+    return;
+  }
+  const ios = isIOS();
+  const safari = isSafari();
+  const promptAvailable = hasInstallPrompt() && !ios;
+  const shareIcon = "<span class=\"ios-share-icon\" aria-hidden=\"true\"><svg viewBox=\"0 0 24 24\" focusable=\"false\"><path d=\"M12 3v12M8 7l4-4 4 4M5 13v6h14v-6\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg></span>";
+  const steps = ios
+    ? [
+      "<div class=\"guide-step\"><span class=\"step-number\">1</span><div><strong>Safari එකෙන් විවෘත කරන්න</strong><p>", safari ? "ඔබ දැන් Safari තුළ සිටී." : "iPhone එකේ Safari යෙදුමෙන් මෙම ලිපිනය විවෘත කරන්න.", "</p></div></div>",
+      "<div class=\"guide-step\"><span class=\"step-number\">2</span><div><strong>Share මෙනුව ඔබන්න</strong><p>පහළ toolbar එකේ ", shareIcon, " Share අයිකනය ඔබන්න.</p></div></div>",
+      "<div class=\"guide-step\"><span class=\"step-number\">3</span><div><strong>Add to Home Screen තෝරන්න</strong><p>Share sheet එකේ පහළට scroll කර \"Add to Home Screen\" ඔබන්න.</p></div></div>",
+      "<div class=\"guide-step\"><span class=\"step-number\">4</span><div><strong>Add ඔබන්න</strong><p>ඉහළ දකුණේ \"Add\" ඔබන විට ඇප් අයිකනය Home Screen එකට එකතු වේ.</p></div></div>"
+    ].join("")
+    : [
+      "<div class=\"guide-step\"><span class=\"step-number\">1</span><div><strong>Browser menu එක විවෘත කරන්න</strong><p>Chrome හෝ Edge එකේ ඉහළ දකුණේ ⋮ menu එක ඔබන්න.</p></div></div>",
+      "<div class=\"guide-step\"><span class=\"step-number\">2</span><div><strong>Install app තෝරන්න</strong><p>\"Install app\" හෝ \"Add to Home screen\" යන විකල්පය තෝරන්න.</p></div></div>",
+      "<div class=\"guide-step\"><span class=\"step-number\">3</span><div><strong>Install තහවුරු කරන්න</strong><p>ඇප් අයිකනය දුරකථනයේ Home Screen එකේ දිස්වේ.</p></div></div>"
+    ].join("");
+  const note = ios
+    ? "Apple, වෙබ් අඩවියකට ස්වයංක්‍රීයව install කිරීමට Safari තුළ ඉඩ නොදේ. එබැවින් Share → Add to Home Screen යන පියවර අවශ්‍යයි. එක් වරක් එකතු කළ පසු එය සාමාන්‍ය ඇප් එකක් මෙන් විවෘත වේ."
+    : "එක් වරක් install කළ පසු ඇප් එක offline ලෙසද විවෘත වේ.";
+  const html = [
+    "<p class=\"eyebrow\">Install</p>",
+    "<h2>", ios ? "iPhone Home Screen එකට එකතු කරන්න" : "ඇප් එක install කරන්න", "</h2>",
+    "<p class=\"modal-lede\">", installLeadText(), "</p>",
+    "<div class=\"guide-steps\">", steps, "</div>",
+    "<div class=\"notice\">", note, "</div>",
+    transferCodeBlock(),
+    promptAvailable ? "<button class=\"btn btn-primary btn-block\" id=\"installNowBtn\">Install App</button>" : "",
+    "<button class=\"btn btn-quiet btn-block\" id=\"copyAppLinkBtn\">App link එක copy කරන්න</button>",
+    "<button class=\"btn btn-ghost btn-block\" data-close>වසන්න</button>"
+  ].join("");
+  openModal(html);
+  bindTransferCodeCopy();
+  const copyLink = $("copyAppLinkBtn");
+  if (copyLink) {
+    copyLink.addEventListener("click", () => copyText(cleanAppUrl(), "App link එක copy කරන ලදී."));
+  }
+  const installNow = $("installNowBtn");
+  if (installNow) {
+    installNow.addEventListener("click", async () => {
+      const result = await promptInstall();
+      if (result.outcome === "accepted") {
+        closeModal();
+        showToast("ඇප් එක install කරමින්...");
+      }
+    });
+  }
+}
