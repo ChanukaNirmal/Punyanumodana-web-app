@@ -1,9 +1,10 @@
-/** Small local-only persistence layer. No server, no analytics, no cookies. */
+/** Small local-only persistence layer. No server and no analytics. */
 
 const DB_NAME = "punyanumodana-web";
 const DB_VERSION = 1;
 const STORE = "files";
 const TEMPLATE_KEY = "custom-template";
+const ACTIVATION_KEY = "activation-token";
 
 const memory = new Map();
 
@@ -14,12 +15,24 @@ function openDatabase() {
       return;
     }
     const request = indexedDB.open(DB_NAME, DB_VERSION);
+    let settled = false;
+    const timer = setTimeout(() => finish(reject, new Error("IndexedDB timeout")), 2500);
+    const finish = (callback, value) => {
+      if (settled) {
+        if (value && typeof value.close === "function") value.close();
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      callback(value);
+    };
     request.onupgradeneeded = () => {
       const db = request.result;
       if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE);
     };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error || new Error("IndexedDB error"));
+    request.onsuccess = () => finish(resolve, request.result);
+    request.onerror = () => finish(reject, request.error || new Error("IndexedDB error"));
+    request.onblocked = () => finish(reject, new Error("IndexedDB blocked"));
   });
 }
 
@@ -68,6 +81,41 @@ export async function clearCustomTemplate() {
   memory.delete(TEMPLATE_KEY);
   try {
     await withStore("readwrite", (store) => requestResult(store.delete(TEMPLATE_KEY)));
+  } catch (error) {
+    // Nothing to clear.
+  }
+}
+
+/**
+ * Redundant activation backup. The token contains only the request key and its
+ * public approval; it is still verified cryptographically before use.
+ */
+export async function saveActivationBackup(token) {
+  if (!token) return false;
+  memory.set(ACTIVATION_KEY, token);
+  try {
+    await withStore("readwrite", (store) => requestResult(store.put(token, ACTIVATION_KEY)));
+    return true;
+  } catch (error) {
+    return false;
+  }
+}
+
+export async function loadActivationBackup() {
+  if (memory.has(ACTIVATION_KEY)) return memory.get(ACTIVATION_KEY);
+  try {
+    const value = await withStore("readonly", (store) => requestResult(store.get(ACTIVATION_KEY)));
+    if (value) memory.set(ACTIVATION_KEY, value);
+    return value || "";
+  } catch (error) {
+    return "";
+  }
+}
+
+export async function clearActivationBackup() {
+  memory.delete(ACTIVATION_KEY);
+  try {
+    await withStore("readwrite", (store) => requestResult(store.delete(ACTIVATION_KEY)));
   } catch (error) {
     // Nothing to clear.
   }

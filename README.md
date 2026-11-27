@@ -63,7 +63,7 @@ App එකේ ඇති **Install App / Install (iOS)** බොත්තම ම�
 
 iPhone Home Screen web apps, Safari ගේ storage එකෙන් **වෙන්ව** පවතී (Apple ගේ WebKit storage isolation). එබැවින් approval එක රැගෙන යාමට app එකේ transfer bridge එකක් ඇත:
 
-- Safari එකේ activate කළ විට approval එක URL fragment එකේ සහ `pnm_transfer` cookie එකේ (දින 7ක්) තබයි.
+- Safari එකේ activate කළ විට approval එක URL fragment එකේ, `pnm_transfer` cookie එකේ (දින 7ක්) සහ durable `pnm_activation` cookie/IndexedDB backup එකේ තබයි.
 - iOS 17.2+ හි Home Screen app එක සාදන විට cookies copy වේ; installed app එක එය verify කර storage එකට සුරකියි.
 - Cookie එක copy නොවන පැරණි iOS අනුවාදයක, හෝ Safari එකේ activate කර පසුව වෙනත් Home Screen install එකක් සාදන විට, installed app එක **Transfer code** එකකින් restore කළ හැක. Success හෝ Install තිරයේ ඇති Transfer code එක copy කර, installed app එකේ activation තිරයේ **Transfer code** කොටුවට paste කර **ප්‍රතිස්ථාපනය** ඔබන්න. එය දැනටමත් ලබාගත් activation එකම රැගෙන යාමකි; Admin ට නැවත යැවීමක් හෝ අලුත් approval එකක් අවශ්‍ය නැත.
 - **වඩාත්ම විශ්වාසදායක ක්‍රමය:** පළමුව Safari එකෙන් Home Screen එකට එකතු කර, පසුව installed app එක තුළ activate කරන්න. එවිට storage isolation එක ගැටලුවක් නොවේ.
@@ -83,14 +83,14 @@ iPhone Home Screen web apps, Safari ගේ storage එකෙන් **වෙන�
 - **Approve Key:** `PNMA1.` යන prefix එක සහිත ECDSA P-256 signature එකකි. එය Admin app එකේ private key එකෙන් සාදයි.
 - Web app එකේ ඇත්තේ **public key** එක පමණි. Private key එක web app එකට හෝ browser එකට කිසිසේත් එන්නේ නැත.
 - සෑම app launch එකකදීම stored approval එක cryptographic ලෙස verify වේ. වැරදි හෝ වෙනස් කළ approval එකක් පිළිගන්නේ නැත.
-- Activation එක `localStorage` තුළ සුරැකේ. Browser data clear කිරීම, private browsing, හෝ වෙනත් උපාංගයකට මාරු වීම නිසා එය නැති විය හැක. කලින් සුරකින ලද **Transfer code** එකක් ඇත්නම් එයින් restore කරගන්න; නැත්නම් නැවත approve කරගැනීමට සිදු වේ.
+- Activation එක `localStorage` තුළ සුරැකෙන අතර, iOS Safari/storage eviction අවදානම අඩු කිරීමටම first-party `pnm_activation` cookie එකකද IndexedDB backup එකකද තහවුරු කළ පිටපතක් තබයි. App launch එකේදී මෙම පිටපත් නැවත cryptographic ලෙස verify කරයි. Browser site data clear කිරීම, private browsing, හෝ වෙනත් උපාංගයකට මාරු වීම නිසා ඒ සියල්ල නැති විය හැක; කලින් සුරකින ලද **Transfer code** එකක් ඇත්නම් එයින් restore කරගන්න, නැත්නම් නැවත approve කරගැනීමට සිදු වේ.
 
 ## Offline සහ update
 
 - පළමු load එකේදී app shell එක, template එක සහ Sinhala font එක service worker cache එකට යයි.
 - ඉන් පසු internet නැතිව app එක විවෘත කර පත් සෑදිය හැක.
 - Update එකක් නිකුත් කරන විට `sw.js` තුළ `CACHE_NAME` එක වැඩි කරන්න. නැත්නම් browser එක පැරණි cached files පෙන්වයි.
-- Update එකක් පසු app එක දෙවරක් විවෘත කිරීමෙන් අලුත් version එක සක්‍රීය වේ.
+- Update එකක් පසු පැරණි page එකක් service worker එකේ control යටතේ තිබේ නම් එය එක් වරක් ස්වයංක්‍රීයව reload වේ. එසේ නොවුණහොත් app එක දෙවරක් විවෘත කිරීමෙන් අලුත් version එක සක්‍රීය වේ.
 
 ## පත සෑදීම, PNG, PDF, print, share
 
@@ -112,8 +112,8 @@ iPhone Home Screen web apps, Safari ගේ storage එකෙන් **වෙන�
 
 - Web app එකේ private key එකක් නැත; Admin app එක වෙනම APK එකකි.
 - `web app/` ෆෝල්ඩරය පමණක් public host එකකට දෙන්න. Repository root එකේ ඇති Admin private key, keystore හෝ passwords public නොකරන්න.
-- `pnm_transfer` cookie එකේ ඇත්තේ request key සහ approval token එක පමණි; දායකයාගේ නම හෝ දායකත්වය එහි නැත. එය host එකට request සමඟ යයි; දින 7කින් ඉවත් වේ.
-- Browser එකේ **site data clear** කිරීමෙන් activation, custom template සහ region ඉවත් වේ.
+- `pnm_transfer` cookie එකේ ඇත්තේ request key සහ approval token එක පමණි; දායකයාගේ නම හෝ දායකත්වය එහි නැත. එය host එකට request සමඟ යයි; දින 7කින් ඉවත් වේ. `pnm_activation` cookie එකත් එම verified key pair එකම durable local backup එකක් ලෙස තබයි; එය site data clear කළ විට ඉවත් වේ.
+- Browser එකේ **site data clear** කිරීමෙන් activation, durable activation backups, custom template සහ region ඉවත් වේ.
 
 ## Local test
 
@@ -140,7 +140,7 @@ npx serve .
 | Offline load නොවේ | පළමු load එක online කරන්න; service worker register වී ඇත්දැයි DevTools → Application → Service Workers බලන්න. |
 | Update එක පෙනෙන්නේ නැත | `sw.js` cache version එක bump කර, app එක දෙවරක් reload කරන්න. |
 | Approve Key වැරදිය | Request Key එක සහ Approve Key එක එකම උපාංගයේ එකම app එකට අයත්දැයි බලන්න; whitespace ඉවත් කරන්න. |
-| iPhone installed app එකේ නැවත activate ඉල්ලයි | Success/Install තිරයේ Transfer code එක copy කර installed app එකේ Transfer code කොටුවට paste කරන්න. එසේ නොහැකි නම් පළමුව Home Screen එකට එකතු කර installed app එක තුළ activate කරන්න. |
+| iPhone installed app එකේ නැවත activate ඉල්ලයි | App එක දැන් localStorage, `pnm_activation` cookie සහ IndexedDB යන තැනක verified පිටපත් තබයි. Safari තුළ activate කර පසුව install කළා නම්, Success/Install තිරයේ Transfer code එක installed app එකේ Transfer code කොටුවට paste කරන්න. පළමුව Home Screen එකට එකතු කර installed app එක තුළ activate කිරීම වඩාත්ම විශ්වාසදායකයි. |
 | PDF/PNG බාගත නොවේ | Browser downloads අවසර දෙන්න; private browsing එකෙන් බැහැර වන්න. |
 
 ## ගොනු ව්‍යුහය
@@ -165,4 +165,3 @@ web app/
 ```
 
 Noto Serif Sinhala font එක SIL Open Font License යටතේ බෙදාහරිනු ලැබේ. බලපත්‍රය `assets/OFL.txt` තුළ ඇත.
-"# Punyanumodana-web-app" 

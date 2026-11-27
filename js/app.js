@@ -10,15 +10,19 @@ import {
   getApproval,
   getRequestKey,
   getTemplateMode,
+  loadActivationBackup,
   loadCustomTemplate,
   normalizeRegion,
   readRegion,
+  readSetting,
+  saveActivationBackup,
   saveCustomTemplate,
   setApproval,
   setInstallSeen,
   setRequestKey,
   setTemplateMode,
-  writeRegion
+  writeRegion,
+  writeSetting
 } from "./storage.js";
 import {
   DEFAULT_REGION,
@@ -66,12 +70,25 @@ let modalCleanup = null;
 let dragState = null;
 let regionWorking = null;
 
+const TRANSFER_COOKIE = "pnm_transfer";
+const ACTIVATION_COOKIE = "pnm_activation";
+const ACTIVATION_COOKIE_MAX_AGE = 34560000;
+const TRANSFER_CODE_PREFIX = "PNMT1.";
+
 async function boot() {
   try {
     await init();
   } catch (error) {
-    showActivation();
-    showActivationError("ඇප් එක ආරම්භ කිරීමේ දෝෂයක්: " + (error && error.message ? error.message : "unknown"));
+    const message = error && error.message ? error.message : "unknown";
+    if (state.activated) {
+      // A template/render failure must not make an already activated app look
+      // unactivated. Keep the main screen and report the real failure.
+      showMain();
+      toast("පත්‍රිකාව load කිරීමේ දෝෂයක්: " + message);
+    } else {
+      showActivation();
+      showActivationError("ඇප් එක ආරම්භ කිරීමේ දෝෂයක්: " + message);
+    }
   }
 }
 
@@ -106,6 +123,17 @@ async function init() {
     return;
   }
 
+  // localStorage can be evicted by iOS while a cookie/IndexedDB copy survives.
+  // Try the verified durable copy before creating any new Request Key.
+  const durable = await readDurableActivation();
+  if (durable) {
+    await persistActivation(durable.requestKey, durable.approval, { notify: false, backup: false });
+    writeTransfer(durable.requestKey, durable.approval);
+    showMain();
+    await loadTemplate();
+    return;
+  }
+
   try {
     state.requestKey = await ensureRequestKey();
   } catch (error) {
@@ -118,10 +146,8 @@ async function init() {
 
   const canonical = await canonicalRequest(state.requestKey);
   const storedApproval = getApproval();
-  state.approval = storedApproval;
-  state.activated = Boolean(canonical && storedApproval && await verifyApproval(canonical, storedApproval));
-
-  if (state.activated) {
+  if (canonical && storedApproval && await verifyApproval(canonical, storedApproval)) {
+    await persistActivation(canonical, storedApproval, { notify: false, backup: false });
     showMain();
     await loadTemplate();
     return;
@@ -136,9 +162,6 @@ async function init() {
   showActivation();
 }
 
-const TRANSFER_COOKIE = "pnm_transfer";
-const TRANSFER_CODE_PREFIX = "PNMT1.";
-
 function encodeTransfer(requestKey, approval) {
   const payload = JSON.stringify({ k: requestKey, a: approval });
   return btoa(payload).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
@@ -147,6 +170,90 @@ function encodeTransfer(requestKey, approval) {
 function transferCodeValue() {
   if (!state.activated || !state.requestKey || !state.approval) return "";
   return TRANSFER_CODE_PREFIX + encodeTransfer(state.requestKey, state.approval);
+}
+
+function readActivationCookie() {
+  try {
+    const prefix = ACTIVATION_COOKIE + "=";
+    const found = document.cookie.split("; ").find((part) => part.startsWith(prefix));
+    return found ? found.slice(prefix.length) : "";
+  } catch (error) {
+    return "";
+  }
+}
+
+function writeActivationCookie(token) {
+  try {
+    const secure = location.protocol === "https:" ? "; Secure" : "";
+    document.cookie = ACTIVATION_COOKIE + "=" + token + "; Path=/; Max-Age=" +
+      ACTIVATION_COOKIE_MAX_AGE + "; SameSite=Lax" + secure;
+    return readActivationCookie() === token;
+  } catch (error) {
+    return false;
+  }
+}
+
+async function verifyStoredToken(token) {
+  const data = decodeTransfer(token);
+  if (!data) return null;
+  const canonical = await canonicalRequest(data.k);
+  if (!canonical) return null;
+  if (!await verifyApproval(canonical, data.a)) return null;
+  return { requestKey: canonical, approval: data.a };
+}
+
+/** Verify a saved request/approval pair from any durable local store. */
+async function readDurableActivation() {
+  for (const token of [readSetting("activationToken", ""), readActivationCookie()]) {
+    const valid = await verifyStoredToken(token);
+    if (valid) return valid;
+  }
+  const backup = await loadActivationBackup();
+  return backup ? verifyStoredToken(backup) : null;
+}
+
+function applyActivation(requestKey, approval) {
+  state.requestKey = requestKey;
+  state.approval = approval;
+  state.activated = true;
+  const field = $("requestKey");
+  if (field) field.textContent = requestKey;
+}
+
+function requestPersistentStorage() {
+  try {
+    if (navigator.storage && typeof navigator.storage.persist === "function") {
+      navigator.storage.persist().catch(() => {});
+    }
+  } catch (error) {
+    // Persistence is optional; the local copies still work.
+  }
+}
+
+/**
+ * Write the approved pair to localStorage, a first-party cookie and IndexedDB.
+ * iOS may evict localStorage while one of the other copies survives, so each
+ * launch verifies whichever copy is still present.
+ */
+async function persistActivation(requestKey, approval, { notify = true, backup = true } = {}) {
+  applyActivation(requestKey, approval);
+  const token = encodeTransfer(requestKey, approval);
+  const localSaved = Boolean(
+    setRequestKey(requestKey) &&
+    setApproval(approval)
+  );
+  const tokenSaved = writeSetting("activationToken", token);
+  const cookieSaved = writeActivationCookie(token);
+  // On startup do not hold the app behind a slow/blocked IndexedDB. The local
+  // and cookie copies are already written synchronously; the extra backup can
+  // finish in the background.
+  const backupSaved = backup ? await saveActivationBackup(token) : false;
+  if (!backup) void saveActivationBackup(token);
+  requestPersistentStorage();
+  if (notify && !localSaved && !tokenSaved && !cookieSaved && !backupSaved) {
+    toast("Activation එක සුරකින්න නොහැක. Browser storage අවහිරයි.");
+  }
+  return localSaved || tokenSaved || cookieSaved || backupSaved;
 }
 
 function bindTransferCodeCopy() {
@@ -232,12 +339,7 @@ async function consumeTransfer() {
     const canonical = await canonicalRequest(data.k);
     if (!canonical) continue;
     if (!await verifyApproval(canonical, data.a)) continue;
-    state.requestKey = canonical;
-    state.approval = data.a;
-    state.activated = true;
-    setRequestKey(canonical);
-    setApproval(data.a);
-    $("requestKey").textContent = canonical;
+    await persistActivation(canonical, data.a, { notify: false });
     if (isStandalone()) {
       clearTransferHash();
       clearTransferCookie();
@@ -458,16 +560,18 @@ async function activate() {
       return;
     }
     const normalized = entered.replace(/\s+/g, "");
-    state.approval = normalized;
-    setApproval(normalized);
+    await persistActivation(state.requestKey, normalized);
     writeTransfer(state.requestKey, normalized);
-    state.activated = true;
     showMain();
     await loadTemplate();
     setBusy(false);
     showSuccessModal();
   } catch (error) {
-    showActivationError(error.message || "සක්‍රීය කිරීමේ දෝෂයක්.");
+    if (state.activated) {
+      toast("පත්‍රිකාව load කිරීමේ දෝෂයක්: " + (error.message || "unknown"));
+    } else {
+      showActivationError(error.message || "සක්‍රීය කිරීමේ දෝෂයක්.");
+    }
   } finally {
     setBusy(false);
   }
@@ -492,18 +596,17 @@ async function restoreTransfer() {
     const canonical = await canonicalRequest(data.k);
     if (!canonical) throw new Error("Transfer code එකේ Request Key එක වලංගු නැත.");
     if (!await verifyApproval(canonical, data.a)) throw new Error("Transfer code එකේ Approve Key එක තහවුරු නොවේ.");
-    state.requestKey = canonical;
-    state.approval = data.a;
-    state.activated = true;
-    setRequestKey(canonical);
-    setApproval(data.a);
-    $("requestKey").textContent = canonical;
+    await persistActivation(canonical, data.a);
     writeTransfer(canonical, data.a);
     showMain();
     await loadTemplate();
     toast("Activation එක ප්‍රතිස්ථාපනය විය.");
   } catch (error) {
-    showTransferError(error.message || "Transfer code එක ප්‍රතිස්ථාපනය කළ නොහැක.");
+    if (state.activated) {
+      toast("පත්‍රිකාව load කිරීමේ දෝෂයක්: " + (error.message || "unknown"));
+    } else {
+      showTransferError(error.message || "Transfer code එක ප්‍රතිස්ථාපනය කළ නොහැක.");
+    }
   } finally {
     setBusy(false);
   }
@@ -595,7 +698,7 @@ async function onTemplatePicked(event) {
   const input = event.target;
   const file = input.files && input.files[0];
   if (!file) return;
-  if (!file.type || !file.type.startsWith("image/")) {
+  if (file.type && !file.type.startsWith("image/")) {
     showToast("කරුණාකර රූප ගොනුවක් තෝරන්න.");
     input.value = "";
     return;
@@ -985,6 +1088,17 @@ function toast(message) {
 
 function registerServiceWorker() {
   if (!("serviceWorker" in navigator) || location.protocol === "file:") return;
+  let hadController = Boolean(navigator.serviceWorker.controller);
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    // A new cache version took control. Reload once so the fixes are not left
+    // running behind the old cached JavaScript. The first install has no prior
+    // controller and must not reload the page.
+    if (!hadController) {
+      hadController = true;
+      return;
+    }
+    location.reload();
+  });
   window.addEventListener("load", () => {
     navigator.serviceWorker.register("./sw.js").catch(() => {
       // Offline installation is unavailable if the host blocks service workers.

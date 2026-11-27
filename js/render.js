@@ -49,7 +49,24 @@ export function loadImage(source) {
   });
 }
 
-export function imageFromFile(file) {
+export async function imageFromFile(file) {
+  // Prefer Blob URLs. Some iOS Home Screen/WebKit builds have failed to expose
+  // FileReader correctly, so do not depend on that global for the normal path.
+  if (file && typeof file.arrayBuffer === "function") {
+    let url = "";
+    try {
+      const buffer = await file.arrayBuffer();
+      url = URL.createObjectURL(new Blob([buffer], { type: file.type || "application/octet-stream" }));
+      return await loadImage(url);
+    } finally {
+      if (url) URL.revokeObjectURL(url);
+    }
+  }
+
+  if (typeof FileReader === "undefined") {
+    throw new Error("මෙම බ්‍රවුසරයේ රූප ගොනු කියවීමට සහාය නැත");
+  }
+
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error("ගොනුව කියවිය නොහැක"));
