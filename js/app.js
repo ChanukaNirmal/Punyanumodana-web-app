@@ -40,6 +40,12 @@ import {
 } from "./render.js";
 import { createPdfBlob } from "./pdf.js";
 import {
+  PIRITH_LINK_RECT,
+  PIRITH_URL,
+  buildPirithCaption,
+  renderPirithPage
+} from "./pirith.js";
+import {
   hasInstallPrompt,
   initInstall,
   installLeadText,
@@ -60,6 +66,7 @@ const state = {
   isCustom: false,
   region: readRegion(),
   result: null,
+  donor: null,
   pngBlob: null,
   resultVersion: 0,
   busy: false
@@ -410,9 +417,23 @@ function setupStaticEvents() {
   $("editBtn").addEventListener("click", editReceipt);
   $("headerInstallBtn").addEventListener("click", showInstallGuide);
   $("manualParagraph").addEventListener("input", updateManualCount);
+  $("includePirith").addEventListener("change", updatePirithOption);
+  updatePirithOption();
   window.addEventListener("online", updateNetworkBadge);
   window.addEventListener("offline", updateNetworkBadge);
   updateNetworkBadge();
+}
+
+function updatePirithOption() {
+  $("pirithCard").classList.toggle("is-checked", $("includePirith").checked);
+}
+
+function pirithSelected() {
+  return $("includePirith").checked && Boolean(state.donor);
+}
+
+function pirithCaption() {
+  return buildPirithCaption(state.donor.name, state.donor.female);
 }
 
 function populateDonationHelp() {
@@ -906,6 +927,7 @@ async function onGenerate(event) {
     const text = buildReceiptText({ name, donation, female, manualParagraph: manual });
     const rendered = renderReceipt(state.templateCanvas, state.region, text);
     state.result = rendered;
+    state.donor = { name, female };
     state.pngBlob = null;
     state.resultVersion += 1;
     const version = state.resultVersion;
@@ -981,7 +1003,15 @@ async function savePdf() {
   setBusy(true, "PDF සකසමින්...");
   try {
     await nextPaint();
-    const blob = await createPdfBlob(state.result.canvas, 0.95);
+    const pages = [{ canvas: state.result.canvas }];
+    if (pirithSelected()) {
+      await ensureFont();
+      pages.push({
+        canvas: renderPirithPage(state.donor.name, state.donor.female),
+        links: [{ ...PIRITH_LINK_RECT, url: PIRITH_URL }]
+      });
+    }
+    const blob = await createPdfBlob(pages, 0.95);
     downloadBlob(blob, timestampName("pdf"));
     showToast("A4 PDF බාගත කිරීම ආරම්භ විය.");
   } catch (error) {
@@ -996,7 +1026,7 @@ async function sharePoster() {
   try {
     const blob = await ensurePng();
     const file = new File([blob], timestampName("png"), { type: "image/png" });
-    const text = "පුණ්‍යානුමෝදනා පත";
+    const text = pirithSelected() ? pirithCaption() : "පුණ්‍යානුමෝදනා පත";
     let canShareFile = false;
     try {
       canShareFile = Boolean(navigator.canShare && navigator.canShare({ files: [file] }));
@@ -1020,6 +1050,7 @@ async function shareWhatsApp() {
   try {
     const blob = await ensurePng();
     const file = new File([blob], timestampName("png"), { type: "image/png" });
+    const caption = pirithSelected() ? pirithCaption() : "පුණ්‍යානුමෝදනා පත";
     let canShareFile = false;
     try {
       canShareFile = Boolean(navigator.canShare && navigator.canShare({ files: [file] }));
@@ -1027,10 +1058,14 @@ async function shareWhatsApp() {
       canShareFile = false;
     }
     if (canShareFile) {
-      await navigator.share({ files: [file], title: "පුණ්‍යානුමෝදනා පත", text: "පුණ්‍යානුමෝදනා පත" });
+      await navigator.share({ files: [file], title: "පුණ්‍යානුමෝදනා පත", text: caption });
       return;
     }
     downloadBlob(blob, file.name);
+    if (pirithSelected()) {
+      await copyText(caption, "PNG බාගත කළා. Caption copy කළා; WhatsApp එකේ image සමඟ paste කරන්න.");
+      return;
+    }
     showToast("WhatsApp යෙදුමෙන් PNG එක අමුණන්න. ගොනුව බාගත කළා.");
   } catch (error) {
     if (error && error.name === "AbortError") return;

@@ -168,10 +168,30 @@
             </section>
           </div>
 
+          <section class="card pirith-card" id="pirithCard">
+            <div class="pirith-heading">
+              <span class="pirith-mark" aria-hidden="true">☸</span>
+              <div>
+                <p class="eyebrow">04 · PIRITH PIYASA</p>
+                <h3>පුණ්‍යානුමෝදනා පිරිත් පියස</h3>
+              </div>
+            </div>
+            <label class="pirith-option" for="includePirith">
+              <input id="includePirith" name="includePirith" type="checkbox" aria-describedby="pirithHelp">
+              <span class="pirith-check" aria-hidden="true">✓</span>
+              <span class="pirith-copy">
+                <b>PDF එකේ දෙවැනි පිටුව ලෙස එක් කරන්න</b>
+                <small>පිරිත් ශ්‍රවණය කළ හැකි වෙබ් අඩවියට පිවිසෙන ලස්සන පිටුවක් PDF එකට එකතු වේ.</small>
+              </span>
+            </label>
+            <p id="pirithHelp" class="pirith-help">මෙය තෝරාගත් විට පමණක් PDF එක පිටු දෙකක් වේ. පළමු පිටුව ඔබේ පුණ්‍යානුමෝදනා පතයි.</p>
+            <p class="pirith-url">🔗 <span>https://punyanumodana-pirith-piyasa.vercel.app/</span></p>
+          </section>
+
           <section class="card manual-card">
             <div class="card-heading">
               <div>
-                <p class="eyebrow">03 · OPTIONAL</p>
+                <p class="eyebrow">04 · OPTIONAL</p>
                 <h3>අමතර පණිවිඩය <span class="optional">අවශ්‍ය නම් පමණි</span></h3>
               </div>
               <span id="manualCount" class="meta-label">0 / 1400</span>
@@ -198,7 +218,7 @@
             <div>
               <p class="eyebrow">RESULT</p>
               <h2>ඔබගේ පත</h2>
-              <p id="resultInfo" class="meta-label"></p>
+              <p id="resultInfo" class="meta-label" aria-live="polite"></p>
             </div>
             <button id="editBtn" class="btn btn-quiet btn-small" type="button">වෙනස් කරන්න</button>
           </div>
@@ -206,13 +226,23 @@
             <canvas id="resultCanvas" aria-label="සාදන ලද පුණ්‍යානුමෝදනා පත"></canvas>
           </div>
           <div class="result-actions">
-            <button id="savePngBtn" class="btn btn-primary" type="button">PNG සුරකින්න</button>
-            <button id="savePdfBtn" class="btn btn-outline" type="button">PDF සුරකින්න</button>
-            <button id="whatsappBtn" class="btn btn-quiet" type="button">WhatsApp</button>
-            <button id="shareBtn" class="btn btn-quiet" type="button">Share</button>
-            <button id="printBtn" class="btn btn-quiet" type="button">Print</button>
+            <div class="action-group">
+              <span class="action-label">සුරකින්න</span>
+              <div class="action-row">
+                <button id="savePngBtn" class="btn btn-primary" type="button">PNG සුරකින්න</button>
+                <button id="savePdfBtn" class="btn btn-outline" type="button">PDF සුරකින්න</button>
+              </div>
+            </div>
+            <div class="action-group">
+              <span class="action-label">බෙදාගන්න සහ මුද්‍රණය</span>
+              <div class="action-row">
+                <button id="whatsappBtn" class="btn btn-quiet" type="button">WhatsApp</button>
+                <button id="shareBtn" class="btn btn-quiet" type="button">Share</button>
+                <button id="printBtn" class="btn btn-quiet" type="button">Print</button>
+              </div>
+            </div>
           </div>
-          <p class="hint">PNG එක Photos/Files තුළද, PDF එක A4 පිටුවක් ලෙසද සුරකින්න පුළුවන්. WhatsApp බොත්තම share sheet එක විවෘත කරයි.</p>
+          <p id="resultHint" class="hint">PNG එක Photos/Files තුළද, PDF එක A4 පිටුවක් ලෙසද සුරකින්න පුළුවන්. පිරිත් පියස තෝරා ඇත්නම් PDF එක පිටු දෙකක් වේ.</p>
         </section>
       </section>
     </main>
