@@ -68,6 +68,8 @@ const state = {
   result: null,
   donor: null,
   pngBlob: null,
+  pdfBlob: null,
+  pdfKey: "",
   resultVersion: 0,
   busy: false
 };
@@ -412,6 +414,7 @@ function setupStaticEvents() {
   $("savePngBtn").addEventListener("click", savePng);
   $("savePdfBtn").addEventListener("click", savePdf);
   $("whatsappBtn").addEventListener("click", shareWhatsApp);
+  $("whatsappPdfBtn").addEventListener("click", shareWhatsAppPdf);
   $("shareBtn").addEventListener("click", sharePoster);
   $("printBtn").addEventListener("click", printPoster);
   $("editBtn").addEventListener("click", editReceipt);
@@ -929,6 +932,7 @@ async function onGenerate(event) {
     state.result = rendered;
     state.donor = { name, female };
     state.pngBlob = null;
+    state.pdfBlob = null;
     state.resultVersion += 1;
     const version = state.resultVersion;
     const target = $("resultCanvas");
@@ -943,6 +947,7 @@ async function onGenerate(event) {
     $("resultView").scrollIntoView({ behavior: "smooth", block: "start" });
     showToast("පත සාදන ලදී. PNG, PDF හෝ share භාවිත කරන්න.");
     preparePng(rendered, version);
+    preparePdf(version);
   } catch (error) {
     $("resultView").hidden = true;
     if (error instanceof TextFitError) showGenerateError(error.message);
@@ -998,20 +1003,46 @@ async function savePng() {
   }
 }
 
+async function buildPdf(withPirith) {
+  await nextPaint();
+  const pages = [{ canvas: state.result.canvas }];
+  if (withPirith) {
+    await ensureFont();
+    pages.push({
+      canvas: renderPirithPage(state.donor.name, state.donor.female),
+      links: [{ ...PIRITH_LINK_RECT, url: PIRITH_URL }]
+    });
+  }
+  return createPdfBlob(pages, 0.95);
+}
+
+async function ensurePdf() {
+  if (!state.result) throw new Error("පළමුව පතක් සාදන්න.");
+  const withPirith = pirithSelected();
+  const key = state.resultVersion + (withPirith ? ":pirith" : ":plain");
+  if (state.pdfBlob && state.pdfKey === key) return state.pdfBlob;
+  const version = state.resultVersion;
+  const blob = await buildPdf(withPirith);
+  if (version === state.resultVersion) {
+    state.pdfBlob = blob;
+    state.pdfKey = key;
+  }
+  return blob;
+}
+
+async function preparePdf(version) {
+  try {
+    if (state.resultVersion === version) await ensurePdf();
+  } catch (error) {
+    // The save/share action will try again and report a useful error.
+  }
+}
+
 async function savePdf() {
   if (!state.result) return;
   setBusy(true, "PDF සකසමින්...");
   try {
-    await nextPaint();
-    const pages = [{ canvas: state.result.canvas }];
-    if (pirithSelected()) {
-      await ensureFont();
-      pages.push({
-        canvas: renderPirithPage(state.donor.name, state.donor.female),
-        links: [{ ...PIRITH_LINK_RECT, url: PIRITH_URL }]
-      });
-    }
-    const blob = await createPdfBlob(pages, 0.95);
+    const blob = await ensurePdf();
     downloadBlob(blob, timestampName("pdf"));
     showToast("A4 PDF බාගත කිරීම ආරම්භ විය.");
   } catch (error) {
@@ -1067,6 +1098,43 @@ async function shareWhatsApp() {
       return;
     }
     showToast("WhatsApp යෙදුමෙන් PNG එක අමුණන්න. ගොනුව බාගත කළා.");
+  } catch (error) {
+    if (error && error.name === "AbortError") return;
+    showToast(error.message || "WhatsApp share කිරීමට නොහැක.");
+  }
+}
+
+async function shareWhatsAppPdf() {
+  if (!state.result) return;
+  setBusy(true, "PDF සකසමින්...");
+  let blob;
+  try {
+    blob = await ensurePdf();
+  } catch (error) {
+    setBusy(false);
+    showToast(error.message || "PDF සැකසීමට නොහැක.");
+    return;
+  }
+  setBusy(false);
+  try {
+    const file = new File([blob], timestampName("pdf"), { type: "application/pdf" });
+    const caption = pirithSelected() ? pirithCaption() : "පුණ්‍යානුමෝදනා පත";
+    let canShareFile = false;
+    try {
+      canShareFile = Boolean(navigator.canShare && navigator.canShare({ files: [file] }));
+    } catch (error) {
+      canShareFile = false;
+    }
+    if (canShareFile) {
+      await navigator.share({ files: [file], title: "පුණ්‍යානුමෝදනා පත", text: caption });
+      return;
+    }
+    downloadBlob(blob, file.name);
+    if (pirithSelected()) {
+      await copyText(caption, "PDF බාගත කළා. Caption copy කළා; WhatsApp එකේ PDF සමඟ paste කරන්න.");
+      return;
+    }
+    showToast("WhatsApp යෙදුමෙන් PDF එක අමුණන්න. ගොනුව බාගත කළා.");
   } catch (error) {
     if (error && error.name === "AbortError") return;
     showToast(error.message || "WhatsApp share කිරීමට නොහැක.");
