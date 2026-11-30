@@ -37,6 +37,7 @@
 
     <main class="app-main">
       <section id="activationView" class="activation-view">
+        <button id="closeActivationBtn" class="btn btn-quiet btn-small back-btn" type="button">← ආපසු</button>
         <div class="activation-intro">
           <p class="kicker">එක් වරක් සක්‍රීය කරන්න</p>
           <h2>ඔබගේ පුණ්‍යානුමෝදනා පත් <span>තත්පර කිහිපයකින්</span></h2>
@@ -105,7 +106,15 @@
             <h2>අලුත් පත් සාදන්න</h2>
             <p class="intro-copy">පෝස්ටරය තෝරා, විස්තර පුරවා, පත සාදන්න.</p>
           </div>
-          <span class="status-pill"><span></span>සක්‍රීයයි</span>
+          <span class="status-pill"><span></span><span id="statusText">නොමිලේ</span></span>
+        </div>
+
+        <div class="card usage-card">
+          <div>
+            <strong id="usageTitle"></strong>
+            <p id="usageDetail" class="hint"></p>
+          </div>
+          <button id="openActivationBtn" class="btn btn-gold btn-small" type="button" hidden>සක්‍රීය කරන්න</button>
         </div>
 
         <form id="receiptForm" novalidate>

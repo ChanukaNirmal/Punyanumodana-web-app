@@ -83,21 +83,18 @@ const TRANSFER_COOKIE = "pnm_transfer";
 const ACTIVATION_COOKIE = "pnm_activation";
 const ACTIVATION_COOKIE_MAX_AGE = 34560000;
 const TRANSFER_CODE_PREFIX = "PNMT1.";
+const FREE_GENERATION_LIMIT = 3000;
+const USAGE_COOKIE = "pnm_usage";
 
 async function boot() {
   try {
     await init();
   } catch (error) {
     const message = error && error.message ? error.message : "unknown";
-    if (state.activated) {
-      // A template/render failure must not make an already activated app look
-      // unactivated. Keep the main screen and report the real failure.
-      showMain();
-      toast("පත්‍රිකාව load කිරීමේ දෝෂයක්: " + message);
-    } else {
-      showActivation();
-      showActivationError("ඇප් එක ආරම්භ කිරීමේ දෝෂයක්: " + message);
-    }
+    // The main screen is usable without activation (free allowance), so an
+    // startup failure is reported on it rather than behind the activation view.
+    showMain();
+    toast("ඇප් එක ආරම්භ කිරීමේ දෝෂයක්: " + message);
   }
 }
 
@@ -123,12 +120,13 @@ async function init() {
   await ensureFont();
 
   if (!isSecureCryptoAvailable()) {
-    showActivation();
     $("requestKey").textContent = "—";
     showActivationError("සක්‍රීය කිරීමට HTTPS හෝ localhost අවශ්‍යයි. මෙම පිටුව HTTPS සහිතව host කරන්න.");
     $("activateBtn").disabled = true;
     $("copyRequestBtn").disabled = true;
     $("shareRequestBtn").disabled = true;
+    showMain();
+    await loadTemplate();
     return;
   }
 
@@ -146,9 +144,10 @@ async function init() {
   try {
     state.requestKey = await ensureRequestKey();
   } catch (error) {
-    showActivation();
     showActivationError("Request Key සෑදීමේ දෝෂයක්: " + (error.message || "Web Crypto"));
     $("activateBtn").disabled = true;
+    showMain();
+    await loadTemplate();
     return;
   }
   $("requestKey").textContent = state.requestKey;
@@ -168,7 +167,8 @@ async function init() {
     return;
   }
 
-  showActivation();
+  showMain();
+  await loadTemplate();
 }
 
 function encodeTransfer(requestKey, approval) {
@@ -404,6 +404,8 @@ function setupStaticEvents() {
   $("shareRequestBtn").addEventListener("click", shareRequestKey);
   $("pasteApprovalBtn").addEventListener("click", pasteApproval);
   $("activateBtn").addEventListener("click", activate);
+  $("openActivationBtn").addEventListener("click", showActivation);
+  $("closeActivationBtn").addEventListener("click", showMain);
   $("restoreTransferBtn").addEventListener("click", restoreTransfer);
   $("approvalInput").addEventListener("input", hideActivationError);
   $("transferInput").addEventListener("input", hideTransferError);
@@ -462,6 +464,55 @@ function updateNetworkBadge() {
   badge.className = "network-badge " + (online ? "" : "is-offline");
 }
 
+function readUsageCount() {
+  const stored = parseInt(readSetting("generatedCount", "0"), 10) || 0;
+  let cookie = 0;
+  try {
+    const prefix = USAGE_COOKIE + "=";
+    const found = document.cookie.split("; ").find((part) => part.startsWith(prefix));
+    cookie = found ? parseInt(found.slice(prefix.length), 10) || 0 : 0;
+  } catch (error) {
+    cookie = 0;
+  }
+  return Math.max(stored, cookie);
+}
+
+function recordGeneration() {
+  const next = readUsageCount() + 1;
+  writeSetting("generatedCount", String(next));
+  try {
+    const secure = location.protocol === "https:" ? "; Secure" : "";
+    document.cookie = USAGE_COOKIE + "=" + next + "; Path=/; Max-Age=" +
+      ACTIVATION_COOKIE_MAX_AGE + "; SameSite=Lax" + secure;
+  } catch (error) {
+    // Cookies blocked: the localStorage copy still counts.
+  }
+}
+
+function canGenerate() {
+  return state.activated || readUsageCount() < FREE_GENERATION_LIMIT;
+}
+
+function refreshUsageUi() {
+  const remaining = Math.max(0, FREE_GENERATION_LIMIT - readUsageCount());
+  const button = $("openActivationBtn");
+  $("statusText").textContent = state.activated ? "සක්‍රීයයි" : "නොමිලේ";
+  if (state.activated) {
+    $("usageTitle").textContent = "සක්‍රීය කර ඇත — අසීමිත පත්";
+    $("usageDetail").textContent = "";
+    button.hidden = true;
+    return;
+  }
+  button.hidden = false;
+  if (remaining > 0) {
+    $("usageTitle").textContent = "නොමිලේ පත් ඉතිරිය: " + remaining + " / " + FREE_GENERATION_LIMIT;
+    $("usageDetail").textContent = "ඇප් එක සක්‍රීය කළ පසු පත් සීමාවකින් තොරව සෑදිය හැක.";
+  } else {
+    $("usageTitle").textContent = "නොමිලේ පත් " + FREE_GENERATION_LIMIT + " අවසන්";
+    $("usageDetail").textContent = "දිගටම පත් සෑදීමට ඇප් එක සක්‍රීය කරන්න.";
+  }
+}
+
 function showActivation() {
   $("activationView").hidden = false;
   $("mainView").hidden = true;
@@ -471,6 +522,7 @@ function showActivation() {
 function showMain() {
   $("activationView").hidden = true;
   $("mainView").hidden = false;
+  refreshUsageUi();
   window.scrollTo({ top: 0, behavior: "auto" });
 }
 
@@ -917,6 +969,11 @@ async function onGenerate(event) {
     target.focus();
     return;
   }
+  if (!canGenerate()) {
+    showGenerateError("නොමිලේ පත් " + FREE_GENERATION_LIMIT + " අවසන්. දිගටම පත් සෑදීමට ඇප් එක සක්‍රීය කරන්න.");
+    refreshUsageUi();
+    return;
+  }
   if (!state.templateCanvas) await loadTemplate();
   if (!state.templateCanvas) {
     showGenerateError("Template එක load කළ නොහැක. නැවත උත්සාහ කරන්න.");
@@ -946,6 +1003,8 @@ async function onGenerate(event) {
     setBusy(false);
     $("resultView").scrollIntoView({ behavior: "smooth", block: "start" });
     showToast("පත සාදන ලදී. PNG, PDF හෝ share භාවිත කරන්න.");
+    recordGeneration();
+    refreshUsageUi();
     preparePng(rendered, version);
     preparePdf(version);
   } catch (error) {
