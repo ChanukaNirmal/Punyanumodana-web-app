@@ -83,7 +83,7 @@ const TRANSFER_COOKIE = "pnm_transfer";
 const ACTIVATION_COOKIE = "pnm_activation";
 const ACTIVATION_COOKIE_MAX_AGE = 34560000;
 const TRANSFER_CODE_PREFIX = "PNMT1.";
-const FREE_GENERATION_LIMIT = 3000;
+const FREE_GENERATION_LIMIT = 3;
 const USAGE_COOKIE = "pnm_usage";
 
 async function boot() {
