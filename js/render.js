@@ -362,44 +362,51 @@ function averageLuminance(ctx, box) {
   return count ? total / count : 255;
 }
 
-// Draws the donor photo as a circle with a gold ring and soft shadow. The crop
-// is centred horizontally and biased upwards so faces are not cut off.
-function drawDonorPhoto(ctx, photo, cx, cy, radius) {
+// Share of the placeholder width taken by the donor photo (right side).
+const PHOTO_WIDTH_RATIO = 0.44;
+
+function smoothstep(t) {
+  const c = Math.max(0, Math.min(1, t));
+  return c * c * (3 - 2 * c);
+}
+
+// Fills the area with the donor photo, right-aligned, and feathers all edges so
+// the border blends into the poster. The crop is centred horizontally and biased
+// upwards so the subject sits in the middle with the head kept in frame.
+function drawDonorPhoto(ctx, photo, area) {
+  const w = Math.max(1, Math.round(area.width));
+  const h = Math.max(1, Math.round(area.height));
   const pw = photo.naturalWidth || photo.width;
   const ph = photo.naturalHeight || photo.height;
-  const side = Math.min(pw, ph);
-  const sx = (pw - side) / 2;
-  const sy = (ph - side) * 0.35;
-  const inner = radius * 0.92;
+  const scale = Math.max(w / pw, h / ph);
+  const sw = w / scale;
+  const sh = h / scale;
+  const sx = (pw - sw) / 2;
+  const sy = (ph - sh) * 0.35;
 
-  ctx.save();
-  ctx.shadowColor = "rgba(74, 33, 16, 0.35)";
-  ctx.shadowBlur = radius * 0.12;
-  ctx.shadowOffsetY = radius * 0.05;
-  ctx.beginPath();
-  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-  ctx.fillStyle = "#FFF8E8";
-  ctx.fill();
-  ctx.restore();
+  const work = document.createElement("canvas");
+  work.width = w;
+  work.height = h;
+  const wctx = work.getContext("2d", { willReadFrequently: true });
+  wctx.imageSmoothingEnabled = true;
+  wctx.imageSmoothingQuality = "high";
+  wctx.drawImage(photo, sx, sy, sw, sh, 0, 0, w, h);
 
-  ctx.save();
-  ctx.beginPath();
-  ctx.arc(cx, cy, inner, 0, Math.PI * 2);
-  ctx.clip();
-  ctx.drawImage(photo, sx, sy, side, side, cx - inner, cy - inner, inner * 2, inner * 2);
-  ctx.restore();
+  const feather = Math.max(8, Math.min(w, h) * 0.16);
+  const image = wctx.getImageData(0, 0, w, h);
+  const data = image.data;
+  for (let y = 0; y < h; y++) {
+    const dy = Math.min(y + 0.5, h - y - 0.5);
+    for (let x = 0; x < w; x++) {
+      const dx = Math.min(x + 0.5, w - x - 0.5);
+      const alpha = smoothstep(Math.min(dx, dy) / feather);
+      const i = (y * w + x) * 4 + 3;
+      data[i] = Math.round(data[i] * alpha);
+    }
+  }
+  wctx.putImageData(image, 0, 0);
 
-  const ring = ctx.createLinearGradient(cx - radius, cy - radius, cx + radius, cy + radius);
-  ring.addColorStop(0, "#F6D46B");
-  ring.addColorStop(0.5, "#B7770F");
-  ring.addColorStop(1, "#F3C94F");
-  ctx.save();
-  ctx.lineWidth = radius * 0.08;
-  ctx.strokeStyle = ring;
-  ctx.beginPath();
-  ctx.arc(cx, cy, radius * 0.96, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.restore();
+  ctx.drawImage(work, area.x, area.y);
 }
 
 export function renderReceipt(templateCanvas, normalizedRegion, text, photo = null) {
@@ -419,17 +426,20 @@ export function renderReceipt(templateCanvas, normalizedRegion, text, photo = nu
   if (box.width < 40 || box.height < 40) {
     throw new TextFitError("පෙළ ස්ථානය කුඩා වැඩියි");
   }
+  // With a donor photo: photo fills the right side of the placeholder and the
+  // text block moves to the left, left-aligned. Without a photo, layout is unchanged.
+  let textAlign = "center";
   if (photo) {
-    // Photo sits at the top of the placeholder; the text takes the space below.
-    const radius = Math.min(box.width * 0.5, box.height * 0.42) / 2;
-    const cx = box.x + box.width / 2;
-    const cy = box.y + box.height * 0.04 + radius;
-    drawDonorPhoto(ctx, photo, cx, cy, radius);
-    const textTop = cy + radius + box.height * 0.05;
-    box = { x: box.x, y: textTop, width: box.width, height: box.y + box.height - textTop };
-    if (box.height < 60) {
-      throw new TextFitError("ඡායාරූපය සඳහා ස්ථානය ප්‍රමාණවත් නැත");
-    }
+    const photoWidth = box.width * PHOTO_WIDTH_RATIO;
+    const gap = box.width * 0.03;
+    drawDonorPhoto(ctx, photo, {
+      x: box.x + box.width - photoWidth,
+      y: box.y,
+      width: photoWidth,
+      height: box.height
+    });
+    box = { x: box.x, y: box.y, width: box.width - photoWidth - gap, height: box.height };
+    textAlign = "left";
   }
   ctx.save();
   ctx.beginPath();
@@ -437,17 +447,17 @@ export function renderReceipt(templateCanvas, normalizedRegion, text, photo = nu
   ctx.clip();
   const color = averageLuminance(ctx, box) > 145 ? TEXT_DARK : TEXT_LIGHT;
   ctx.fillStyle = color;
-  ctx.textAlign = "center";
+  ctx.textAlign = textAlign;
   ctx.textBaseline = "alphabetic";
   const layout = fitText(ctx, text, box);
   const totalHeight = layout.height;
   const startY = box.y + (box.height - totalHeight) / 2;
   const leading = (layout.lineHeight - layout.ascent - layout.descent) / 2;
   let baseline = startY + leading + layout.ascent;
-  const centerX = box.x + box.width / 2;
+  const anchorX = textAlign === "left" ? box.x : box.x + box.width / 2;
   ctx.font = fontString(layout.size);
   for (const line of layout.lines) {
-    if (line) ctx.fillText(line, centerX, baseline);
+    if (line) ctx.fillText(line, anchorX, baseline);
     baseline += layout.lineHeight;
   }
   ctx.restore();
