@@ -362,7 +362,47 @@ function averageLuminance(ctx, box) {
   return count ? total / count : 255;
 }
 
-export function renderReceipt(templateCanvas, normalizedRegion, text) {
+// Draws the donor photo as a circle with a gold ring and soft shadow. The crop
+// is centred horizontally and biased upwards so faces are not cut off.
+function drawDonorPhoto(ctx, photo, cx, cy, radius) {
+  const pw = photo.naturalWidth || photo.width;
+  const ph = photo.naturalHeight || photo.height;
+  const side = Math.min(pw, ph);
+  const sx = (pw - side) / 2;
+  const sy = (ph - side) * 0.35;
+  const inner = radius * 0.92;
+
+  ctx.save();
+  ctx.shadowColor = "rgba(74, 33, 16, 0.35)";
+  ctx.shadowBlur = radius * 0.12;
+  ctx.shadowOffsetY = radius * 0.05;
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.fillStyle = "#FFF8E8";
+  ctx.fill();
+  ctx.restore();
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, inner, 0, Math.PI * 2);
+  ctx.clip();
+  ctx.drawImage(photo, sx, sy, side, side, cx - inner, cy - inner, inner * 2, inner * 2);
+  ctx.restore();
+
+  const ring = ctx.createLinearGradient(cx - radius, cy - radius, cx + radius, cy + radius);
+  ring.addColorStop(0, "#F6D46B");
+  ring.addColorStop(0.5, "#B7770F");
+  ring.addColorStop(1, "#F3C94F");
+  ctx.save();
+  ctx.lineWidth = radius * 0.08;
+  ctx.strokeStyle = ring;
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius * 0.96, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+}
+
+export function renderReceipt(templateCanvas, normalizedRegion, text, photo = null) {
   const region = normalizeRegion(normalizedRegion);
   const output = document.createElement("canvas");
   output.width = templateCanvas.width;
@@ -370,7 +410,7 @@ export function renderReceipt(templateCanvas, normalizedRegion, text) {
   const ctx = output.getContext("2d", { willReadFrequently: true });
   ctx.drawImage(templateCanvas, 0, 0);
 
-  const box = {
+  let box = {
     x: region.left * output.width,
     y: region.top * output.height,
     width: (region.right - region.left) * output.width,
@@ -378,6 +418,18 @@ export function renderReceipt(templateCanvas, normalizedRegion, text) {
   };
   if (box.width < 40 || box.height < 40) {
     throw new TextFitError("පෙළ ස්ථානය කුඩා වැඩියි");
+  }
+  if (photo) {
+    // Photo sits at the top of the placeholder; the text takes the space below.
+    const radius = Math.min(box.width * 0.5, box.height * 0.42) / 2;
+    const cx = box.x + box.width / 2;
+    const cy = box.y + box.height * 0.04 + radius;
+    drawDonorPhoto(ctx, photo, cx, cy, radius);
+    const textTop = cy + radius + box.height * 0.05;
+    box = { x: box.x, y: textTop, width: box.width, height: box.y + box.height - textTop };
+    if (box.height < 60) {
+      throw new TextFitError("ඡායාරූපය සඳහා ස්ථානය ප්‍රමාණවත් නැත");
+    }
   }
   ctx.save();
   ctx.beginPath();
@@ -422,7 +474,28 @@ export function canvasToJpegBlob(canvas, quality = 0.95) {
   return canvasToBlob(flat, "image/jpeg", quality);
 }
 
+// The Android WebView wrapper exposes window.PnmAndroid so that saves and
+// shares use the native file APIs instead of blob downloads.
+export function nativeBridge() {
+  const bridge = typeof window !== "undefined" ? window.PnmAndroid : null;
+  return bridge && typeof bridge.saveFile === "function" ? bridge : null;
+}
+
+export function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("ගොනුව කියවිය නොහැක"));
+    reader.onload = () => resolve(String(reader.result).split(",")[1] || "");
+    reader.readAsDataURL(blob);
+  });
+}
+
 export function downloadBlob(blob, filename) {
+  const bridge = nativeBridge();
+  if (bridge) {
+    blobToBase64(blob).then((data) => bridge.saveFile(data, filename, blob.type || "application/octet-stream"));
+    return;
+  }
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;

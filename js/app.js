@@ -27,12 +27,15 @@ import {
 import {
   DEFAULT_REGION,
   TextFitError,
+  blobToBase64,
   canvasToBlob,
+  canvasToJpegBlob,
   detectRegion,
   downloadBlob,
   ensureFont,
   imageFromFile,
   loadImage,
+  nativeBridge,
   previewCanvas,
   rasterizeTemplate,
   renderReceipt,
@@ -59,6 +62,8 @@ import { buildReceiptText, donationExamples } from "./text.js";
 const $ = (id) => document.getElementById(id);
 
 const state = {
+  photo: null,
+  photoUrl: "",
   requestKey: "",
   approval: "",
   activated: false,
@@ -411,6 +416,9 @@ function setupStaticEvents() {
   $("transferInput").addEventListener("input", hideTransferError);
   $("uploadTemplateBtn").addEventListener("click", () => $("templateInput").click());
   $("templateInput").addEventListener("change", onTemplatePicked);
+  $("donorPhotoBtn").addEventListener("click", () => $("donorPhotoInput").click());
+  $("donorPhotoInput").addEventListener("change", onDonorPhotoPicked);
+  $("removePhotoBtn").addEventListener("click", clearDonorPhoto);
   $("defaultTemplateBtn").addEventListener("click", resetTemplate);
   $("editRegionBtn").addEventListener("click", openRegionEditor);
   $("savePngBtn").addEventListener("click", savePng);
@@ -691,7 +699,8 @@ async function restoreTransfer() {
 function updateInstallButton() {
   const button = $("headerInstallBtn");
   if (!button) return;
-  if (isStandalone()) {
+  if (isStandalone() || nativeBridge()) {
+    // The Android wrapper is already an installed app.
     button.hidden = true;
     return;
   }
@@ -768,6 +777,41 @@ function updateTemplateMeta() {
   const name = state.isCustom ? "ඔබගේ template එක" : "සාමාන්‍ය පෝස්ටරය";
   $("templateName").textContent = name;
   $("templateSize").textContent = state.templateCanvas.width + " × " + state.templateCanvas.height + " px";
+}
+
+async function onDonorPhotoPicked(event) {
+  const input = event.target;
+  const file = input.files && input.files[0];
+  if (!file) return;
+  if (file.type && !file.type.startsWith("image/")) {
+    showToast("කරුණාකර රූප ගොනුවක් තෝරන්න.");
+    input.value = "";
+    return;
+  }
+  setBusy(true, "ඡායාරූපය සකසමින්...");
+  try {
+    const photo = await imageFromFile(file);
+    clearDonorPhoto();
+    state.photo = photo;
+    state.photoUrl = URL.createObjectURL(file);
+    $("photoPreviewImg").src = state.photoUrl;
+    $("photoPreview").hidden = false;
+    $("removePhotoBtn").hidden = false;
+  } catch (error) {
+    showToast(error.message || "ඡායාරූපය කියවිය නොහැක.");
+  } finally {
+    input.value = "";
+    setBusy(false);
+  }
+}
+
+function clearDonorPhoto() {
+  state.photo = null;
+  if (state.photoUrl) URL.revokeObjectURL(state.photoUrl);
+  state.photoUrl = "";
+  $("photoPreviewImg").removeAttribute("src");
+  $("photoPreview").hidden = true;
+  $("removePhotoBtn").hidden = true;
 }
 
 async function onTemplatePicked(event) {
@@ -985,7 +1029,7 @@ async function onGenerate(event) {
     await ensureFont();
     await nextPaint();
     const text = buildReceiptText({ name, donation, female, manualParagraph: manual });
-    const rendered = renderReceipt(state.templateCanvas, state.region, text);
+    const rendered = renderReceipt(state.templateCanvas, state.region, text, state.photo);
     state.result = rendered;
     state.donor = { name, female };
     state.pngBlob = null;
@@ -1111,12 +1155,21 @@ async function savePdf() {
   }
 }
 
+async function shareNative(blob, filename, caption, whatsappOnly) {
+  const data = await blobToBase64(blob);
+  nativeBridge().shareFile(data, filename, blob.type, whatsappOnly, caption);
+}
+
 async function sharePoster() {
   if (!state.result) return;
   try {
     const blob = await ensurePng();
     const file = new File([blob], timestampName("png"), { type: "image/png" });
     const text = pirithSelected() ? pirithCaption() : "පුණ්‍යානුමෝදනා පත";
+    if (nativeBridge()) {
+      await shareNative(blob, file.name, text, false);
+      return;
+    }
     let canShareFile = false;
     try {
       canShareFile = Boolean(navigator.canShare && navigator.canShare({ files: [file] }));
@@ -1141,6 +1194,10 @@ async function shareWhatsApp() {
     const blob = await ensurePng();
     const file = new File([blob], timestampName("png"), { type: "image/png" });
     const caption = pirithSelected() ? pirithCaption() : "පුණ්‍යානුමෝදනා පත";
+    if (nativeBridge()) {
+      await shareNative(blob, file.name, caption, true);
+      return;
+    }
     let canShareFile = false;
     try {
       canShareFile = Boolean(navigator.canShare && navigator.canShare({ files: [file] }));
@@ -1178,6 +1235,10 @@ async function shareWhatsAppPdf() {
   try {
     const file = new File([blob], timestampName("pdf"), { type: "application/pdf" });
     const caption = pirithSelected() ? pirithCaption() : "පුණ්‍යානුමෝදනා පත";
+    if (nativeBridge()) {
+      await shareNative(blob, file.name, caption, true);
+      return;
+    }
     let canShareFile = false;
     try {
       canShareFile = Boolean(navigator.canShare && navigator.canShare({ files: [file] }));
@@ -1204,6 +1265,13 @@ async function printPoster() {
   if (!state.result) return;
   setBusy(true, "මුද්‍රණය සකසමින්...");
   try {
+    if (nativeBridge()) {
+      const jpeg = await canvasToJpegBlob(state.result.canvas, 0.92);
+      const data = await blobToBase64(jpeg);
+      setBusy(false);
+      nativeBridge().printJpeg(data);
+      return;
+    }
     const image = $("printImage");
     image.src = state.result.canvas.toDataURL("image/png");
     if (image.decode) {

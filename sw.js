@@ -11,6 +11,7 @@ const SHELL = [
   "./js/text.js",
   "./js/render.js",
   "./js/pdf.js",
+  "./js/pirith.js",
   "./js/install.js",
   "./assets/template.png",
   "./assets/NotoSerifSinhala.ttf",
@@ -51,16 +52,16 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
+  // Network first so that a web update reaches users (including the Android
+  // WebView wrapper) on the next load; the cache is only the offline fallback.
   event.respondWith(
-    caches.match(request).then((cached) => {
-      if (cached) return cached;
-      return fetch(request).then((response) => {
-        if (!response || !response.ok || response.type === "opaque") return response;
+    fetch(request).then((response) => {
+      if (response && response.ok && response.type === "basic") {
         const copy = response.clone();
         caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => {});
-        return response;
-      });
-    })
+      }
+      return response;
+    }).catch(() => caches.match(request))
   );
 });
 
