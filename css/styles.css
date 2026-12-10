@@ -721,6 +721,74 @@ input[aria-invalid="true"] { border-color: var(--danger); }
   overflow-wrap: anywhere;
 }
 .pirith-url span { color: var(--ink-soft); }
+.dharma-card {
+  position: relative;
+  overflow: hidden;
+  margin-top: 20px;
+  border: 1px solid rgba(22, 74, 67, 0.42);
+  background:
+    radial-gradient(420px 220px at 100% 0%, rgba(201, 162, 39, 0.22), transparent 70%),
+    linear-gradient(145deg, #fbfbf5 0%, #edf2ec 100%);
+  box-shadow: 0 14px 36px rgba(8, 43, 39, 0.10);
+}
+.dharma-card::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 5px;
+  background: linear-gradient(180deg, var(--gold-light), #c9a227, #164a43);
+}
+.dharma-mark {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  flex: 0 0 auto;
+  border: 1px solid #164a43;
+  border-radius: 50%;
+  color: #164a43;
+  background: radial-gradient(circle at 30% 25%, #f7fbf4, #e3ece2);
+  box-shadow: 0 0 0 4px rgba(22, 74, 67, 0.09);
+  font-size: 25px;
+  line-height: 1;
+}
+.dharma-option input[type="checkbox"] { accent-color: #164a43; }
+.dharma-card.is-checked .pirith-option {
+  border-color: #164a43;
+  background: linear-gradient(135deg, #f7fbf4, #e5eee5);
+  box-shadow: 0 0 0 3px rgba(22, 74, 67, 0.12);
+}
+.dharma-card.is-checked .pirith-check { color: #fff; background: #164a43; }
+.crop-panel { width: min(560px, 100%); }
+.crop-stage {
+  position: relative;
+  width: 100%;
+  max-height: 52dvh;
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: #1b1110;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.crop-stage canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  cursor: grab;
+  touch-action: none;
+}
+.crop-stage canvas:active { cursor: grabbing; }
+.crop-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+}
+.crop-controls label { color: var(--maroon); font-size: 12px; font-weight: 700; white-space: nowrap; }
+.crop-controls input[type="range"] { flex: 1; accent-color: var(--maroon); }
+.crop-controls span { min-width: 42px; color: var(--ink-soft); font-family: Georgia, serif; font-size: 11px; text-align: right; }
 .generate-bar { margin-top: 20px; }
 .generate-row {
   display: flex;

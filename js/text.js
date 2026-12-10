@@ -1,10 +1,27 @@
 /** Exact Punyānumodana wording, identical to the Android ReceiptTextBuilder. */
 
-export function buildReceiptText({ name, donation, female, manualParagraph }) {
+/**
+ * Honorifics used in the main receipt and the extra PDF pages.
+ * adult male: මහතාටත් / එතුමාගේ / මහත්මයාණෙනි
+ * adult female: මහත්මියටත් / එතුමියගේ / මහත්මියනි
+ * boy: පුතණුවන්ටත් / ඔහුගේ / පුතණුවනි
+ * girl: දියණියන්ටත් / ඇයගේ / දියණියනි
+ */
+export function personTerms({ female = false, child = false } = {}) {
+  if (child) {
+    return female
+      ? { honorific: "දියණියන්ටත්", possessive: "ඇයගේ", address: "දියණියනි" }
+      : { honorific: "පුතණුවන්ටත්", possessive: "ඔහුගේ", address: "පුතණුවනි" };
+  }
+  return female
+    ? { honorific: "මහත්මියටත්", possessive: "එතුමියගේ", address: "මහත්මියනි" }
+    : { honorific: "මහතාටත්", possessive: "එතුමාගේ", address: "මහත්මයාණෙනි" };
+}
+
+export function buildReceiptText({ name, donation, female, child, manualParagraph }) {
   const safeName = String(name || "").trim();
   const safeDonation = String(donation || "").trim();
-  const honorific = female ? "මහත්මියටත්" : "මහතාටත්";
-  const possessive = female ? "එතුමියගේ" : "එතුමාගේ";
+  const { honorific, possessive } = personTerms({ female, child });
   const manual = String(manualParagraph || "").trim();
 
   let text = "මෙම උතුම් පින්කම උදෙසා " + safeDonation +

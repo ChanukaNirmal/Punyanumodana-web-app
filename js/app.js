@@ -49,6 +49,13 @@ import {
   renderPirithPage
 } from "./pirith.js";
 import {
+  DHARMA_LINK_RECT,
+  DHARMA_URL,
+  buildDharmaCaption,
+  renderDharmaPage
+} from "./dharma.js";
+import { openPhotoCropper } from "./crop.js";
+import {
   hasInstallPrompt,
   initInstall,
   installLeadText,
@@ -63,6 +70,7 @@ const $ = (id) => document.getElementById(id);
 
 const state = {
   photo: null,
+  photoSource: null,
   photoUrl: "",
   requestKey: "",
   approval: "",
@@ -418,6 +426,7 @@ function setupStaticEvents() {
   $("templateInput").addEventListener("change", onTemplatePicked);
   $("donorPhotoBtn").addEventListener("click", () => $("donorPhotoInput").click());
   $("donorPhotoInput").addEventListener("change", onDonorPhotoPicked);
+  $("recropPhotoBtn").addEventListener("click", recropDonorPhoto);
   $("removePhotoBtn").addEventListener("click", clearDonorPhoto);
   $("defaultTemplateBtn").addEventListener("click", resetTemplate);
   $("editRegionBtn").addEventListener("click", openRegionEditor);
@@ -431,7 +440,9 @@ function setupStaticEvents() {
   $("headerInstallBtn").addEventListener("click", showInstallGuide);
   $("manualParagraph").addEventListener("input", updateManualCount);
   $("includePirith").addEventListener("change", updatePirithOption);
+  $("includeDharma").addEventListener("change", updateDharmaOption);
   updatePirithOption();
+  updateDharmaOption();
   window.addEventListener("online", updateNetworkBadge);
   window.addEventListener("offline", updateNetworkBadge);
   updateNetworkBadge();
@@ -441,12 +452,24 @@ function updatePirithOption() {
   $("pirithCard").classList.toggle("is-checked", $("includePirith").checked);
 }
 
+function updateDharmaOption() {
+  $("dharmaCard").classList.toggle("is-checked", $("includeDharma").checked);
+}
+
 function pirithSelected() {
   return $("includePirith").checked && Boolean(state.donor);
 }
 
+function dharmaSelected() {
+  return $("includeDharma").checked && Boolean(state.donor);
+}
+
 function pirithCaption() {
-  return buildPirithCaption(state.donor.name, state.donor.female);
+  return buildPirithCaption(state.donor.name, state.donor.female, state.donor.child);
+}
+
+function dharmaCaption() {
+  return buildDharmaCaption(state.donor.name, state.donor.female, state.donor.child);
 }
 
 function populateDonationHelp() {
@@ -791,12 +814,8 @@ async function onDonorPhotoPicked(event) {
   setBusy(true, "ඡායාරූපය සකසමින්...");
   try {
     const photo = await imageFromFile(file);
-    clearDonorPhoto();
-    state.photo = photo;
-    state.photoUrl = URL.createObjectURL(file);
-    $("photoPreviewImg").src = state.photoUrl;
-    $("photoPreview").hidden = false;
-    $("removePhotoBtn").hidden = false;
+    setBusy(false);
+    openCropFor(photo);
   } catch (error) {
     showToast(error.message || "ඡායාරූපය කියවිය නොහැක.");
   } finally {
@@ -805,13 +824,59 @@ async function onDonorPhotoPicked(event) {
   }
 }
 
+function photoCropAspect() {
+  if (!state.templateCanvas) return 1;
+  const region = normalizeRegion(state.region || DEFAULT_REGION);
+  const width = (region.right - region.left) * state.templateCanvas.width * 0.44;
+  const height = (region.bottom - region.top) * state.templateCanvas.height;
+  if (!width || !height) return 1;
+  return Math.max(0.55, Math.min(1.9, width / height));
+}
+
+function openCropFor(source) {
+  try {
+    openPhotoCropper(source, photoCropAspect(), async (cropped) => {
+      if (state.photoUrl) URL.revokeObjectURL(state.photoUrl);
+      state.photo = cropped;
+      state.photoSource = source;
+      state.photoUrl = "";
+      try {
+        const blob = await canvasToBlob(cropped, "image/jpeg", 0.9);
+        state.photoUrl = URL.createObjectURL(blob);
+        $("photoPreviewImg").src = state.photoUrl;
+      } catch (error) {
+        state.photoUrl = cropped.toDataURL("image/jpeg", 0.9);
+        $("photoPreviewImg").src = state.photoUrl;
+      }
+      $("photoPreview").hidden = false;
+      $("removePhotoBtn").hidden = false;
+      $("recropPhotoBtn").hidden = false;
+      showToast("ඡායාරූපය සකසන ලදී.");
+    });
+  } catch (error) {
+    showToast(error.message || "ඡායාරූපය කියවිය නොහැක.");
+  }
+}
+
+function recropDonorPhoto() {
+  if (!state.photoSource) {
+    $("donorPhotoInput").click();
+    return;
+  }
+  openCropFor(state.photoSource);
+}
+
 function clearDonorPhoto() {
   state.photo = null;
-  if (state.photoUrl) URL.revokeObjectURL(state.photoUrl);
+  state.photoSource = null;
+  if (state.photoUrl && state.photoUrl.startsWith("blob:")) {
+    URL.revokeObjectURL(state.photoUrl);
+  }
   state.photoUrl = "";
   $("photoPreviewImg").removeAttribute("src");
   $("photoPreview").hidden = true;
   $("removePhotoBtn").hidden = true;
+  $("recropPhotoBtn").hidden = true;
 }
 
 async function onTemplatePicked(event) {
@@ -994,6 +1059,8 @@ async function onGenerate(event) {
   const donation = $("donation").value.trim();
   const gender = document.querySelector("input[name=gender]:checked");
   const female = gender ? gender.value === "female" : false;
+  const age = document.querySelector("input[name=age]:checked");
+  const child = age ? age.value === "child" : false;
   const manual = $("manualParagraph").value.trim();
   let valid = true;
   if (!name) {
@@ -1028,10 +1095,10 @@ async function onGenerate(event) {
   try {
     await ensureFont();
     await nextPaint();
-    const text = buildReceiptText({ name, donation, female, manualParagraph: manual });
+    const text = buildReceiptText({ name, donation, female, child, manualParagraph: manual });
     const rendered = renderReceipt(state.templateCanvas, state.region, text, state.photo);
     state.result = rendered;
-    state.donor = { name, female };
+    state.donor = { name, female, child };
     state.pngBlob = null;
     state.pdfBlob = null;
     state.resultVersion += 1;
@@ -1106,14 +1173,21 @@ async function savePng() {
   }
 }
 
-async function buildPdf(withPirith) {
+async function buildPdf(withPirith, withDharma) {
   await nextPaint();
   const pages = [{ canvas: state.result.canvas }];
   if (withPirith) {
     await ensureFont();
     pages.push({
-      canvas: renderPirithPage(state.donor.name, state.donor.female),
+      canvas: renderPirithPage(state.donor.name, state.donor.female, state.donor.child),
       links: [{ ...PIRITH_LINK_RECT, url: PIRITH_URL }]
+    });
+  }
+  if (withDharma) {
+    await ensureFont();
+    pages.push({
+      canvas: renderDharmaPage(state.donor.name, state.donor.female, state.donor.child),
+      links: [{ ...DHARMA_LINK_RECT, url: DHARMA_URL }]
     });
   }
   return createPdfBlob(pages, 0.95);
@@ -1122,10 +1196,11 @@ async function buildPdf(withPirith) {
 async function ensurePdf() {
   if (!state.result) throw new Error("පළමුව පතක් සාදන්න.");
   const withPirith = pirithSelected();
-  const key = state.resultVersion + (withPirith ? ":pirith" : ":plain");
+  const withDharma = dharmaSelected();
+  const key = state.resultVersion + (withPirith ? ":pirith" : ":plain") + (withDharma ? ":dharma" : "");
   if (state.pdfBlob && state.pdfKey === key) return state.pdfBlob;
   const version = state.resultVersion;
-  const blob = await buildPdf(withPirith);
+  const blob = await buildPdf(withPirith, withDharma);
   if (version === state.resultVersion) {
     state.pdfBlob = blob;
     state.pdfKey = key;
@@ -1188,32 +1263,37 @@ async function sharePoster() {
   }
 }
 
+function shareCaption() {
+  if (pirithSelected()) return pirithCaption();
+  if (dharmaSelected()) return dharmaCaption();
+  return "පුණ්‍යානුමෝදනා පත";
+}
+
+/** Opens the WhatsApp app directly (not the generic share sheet). */
+function openWhatsApp(caption) {
+  const text = encodeURIComponent(caption || "පුණ්‍යානුමෝදනා පත");
+  const web = "https://wa.me/?text=" + text;
+  const android = /Android/i.test(navigator.userAgent || "");
+  window.location.href = android
+    ? "intent://send?text=" + text +
+      "#Intent;scheme=whatsapp;package=com.whatsapp;S.browser_fallback_url=" +
+      encodeURIComponent(web) + ";end"
+    : web;
+}
+
 async function shareWhatsApp() {
   if (!state.result) return;
   try {
     const blob = await ensurePng();
     const file = new File([blob], timestampName("png"), { type: "image/png" });
-    const caption = pirithSelected() ? pirithCaption() : "පුණ්‍යානුමෝදනා පත";
+    const caption = shareCaption();
     if (nativeBridge()) {
       await shareNative(blob, file.name, caption, true);
       return;
     }
-    let canShareFile = false;
-    try {
-      canShareFile = Boolean(navigator.canShare && navigator.canShare({ files: [file] }));
-    } catch (error) {
-      canShareFile = false;
-    }
-    if (canShareFile) {
-      await navigator.share({ files: [file], title: "පුණ්‍යානුමෝදනා පත", text: caption });
-      return;
-    }
     downloadBlob(blob, file.name);
-    if (pirithSelected()) {
-      await copyText(caption, "PNG බාගත කළා. Caption copy කළා; WhatsApp එකේ image සමඟ paste කරන්න.");
-      return;
-    }
-    showToast("WhatsApp යෙදුමෙන් PNG එක අමුණන්න. ගොනුව බාගත කළා.");
+    showToast("WhatsApp විවෘත වේ. PNG එක Downloads/Files වලින් අමුණන්න.");
+    openWhatsApp(caption);
   } catch (error) {
     if (error && error.name === "AbortError") return;
     showToast(error.message || "WhatsApp share කිරීමට නොහැක.");
@@ -1234,27 +1314,14 @@ async function shareWhatsAppPdf() {
   setBusy(false);
   try {
     const file = new File([blob], timestampName("pdf"), { type: "application/pdf" });
-    const caption = pirithSelected() ? pirithCaption() : "පුණ්‍යානුමෝදනා පත";
+    const caption = shareCaption();
     if (nativeBridge()) {
       await shareNative(blob, file.name, caption, true);
       return;
     }
-    let canShareFile = false;
-    try {
-      canShareFile = Boolean(navigator.canShare && navigator.canShare({ files: [file] }));
-    } catch (error) {
-      canShareFile = false;
-    }
-    if (canShareFile) {
-      await navigator.share({ files: [file], title: "පුණ්‍යානුමෝදනා පත", text: caption });
-      return;
-    }
     downloadBlob(blob, file.name);
-    if (pirithSelected()) {
-      await copyText(caption, "PDF බාගත කළා. Caption copy කළා; WhatsApp එකේ PDF සමඟ paste කරන්න.");
-      return;
-    }
-    showToast("WhatsApp යෙදුමෙන් PDF එක අමුණන්න. ගොනුව බාගත කළා.");
+    showToast("WhatsApp විවෘත වේ. PDF එක Downloads/Files වලින් අමුණන්න.");
+    openWhatsApp(caption);
   } catch (error) {
     if (error && error.name === "AbortError") return;
     showToast(error.message || "WhatsApp share කිරීමට නොහැක.");

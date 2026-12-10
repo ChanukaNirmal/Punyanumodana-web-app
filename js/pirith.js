@@ -1,5 +1,7 @@
 /** Pirith Piyasa second PDF page and share caption. */
 
+import { personTerms } from "./text.js";
+
 export const PIRITH_URL = "https://punyanumodana-pirith-piyasa.vercel.app/";
 export const PIRITH_TITLE = "පුණ්‍යානුමෝදනා පිරිත් පියස";
 export const PIRITH_PARAGRAPH_ONE = "බුදුරජාණන් වහන්සේ විසින් දේශිත මහා බලගතු පිරිත් සජ්ඣායනා රාශියක් ඒකරාශී කරමින් නිමවා ඇති \"මෙම පුණ්‍යානුමෝදනා පිරිත් පියස\" වෙබ් අඩවියේ ඇති පිරිත් ඔබට ජීවිතයේ අවශ්‍ය ඕනෑම අවස්ථාවක ශ්‍රවණය කළ හැකිය.";
@@ -17,18 +19,18 @@ export const PIRITH_LINK_RECT = Object.freeze({
   bottom: BUTTON.bottom / PIRITH_PAGE_HEIGHT
 });
 
-export function pirithHonorific(female) {
-  return female ? "මහත්මියනි" : "මහත්මයාණෙනි";
+export function pirithHonorific(female, child = false) {
+  return personTerms({ female, child }).address;
 }
 
-export function buildPirithGreeting(name, female) {
-  return "පින්වත් " + String(name || "").trim() + " " + pirithHonorific(female) + ",";
+export function buildPirithGreeting(name, female, child = false) {
+  return "පින්වත් " + String(name || "").trim() + " " + pirithHonorific(female, child) + ",";
 }
 
-export function buildPirithCaption(name, female) {
+export function buildPirithCaption(name, female, child = false) {
   return [
     PIRITH_TITLE,
-    buildPirithGreeting(name, female),
+    buildPirithGreeting(name, female, child),
     PIRITH_PARAGRAPH_ONE,
     PIRITH_PARAGRAPH_TWO,
     PIRITH_INSTRUCTION,
@@ -169,7 +171,7 @@ function drawCornerFlourish(ctx, x, y, flipX, flipY) {
   ctx.restore();
 }
 
-export function renderPirithPage(name, female) {
+export function renderPirithPage(name, female, child = false) {
   const canvas = document.createElement("canvas");
   canvas.width = PIRITH_PAGE_WIDTH;
   canvas.height = PIRITH_PAGE_HEIGHT;
@@ -257,7 +259,7 @@ export function renderPirithPage(name, female) {
   ctx.arc(cx, 428, 5, 0, Math.PI * 2);
   ctx.fill();
 
-  drawCenteredText(ctx, buildPirithGreeting(safeName, female), cx, 500,
+  drawCenteredText(ctx, buildPirithGreeting(safeName, female, child), cx, 500,
     "700 38px \"Noto Serif Sinhala\", serif", maroon);
 
   const bodyX = 140;

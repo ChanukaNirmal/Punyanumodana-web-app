@@ -316,12 +316,12 @@ function measureLayout(ctx, text, size, maxWidth) {
   };
 }
 
-export function fitText(ctx, text, box) {
+export function fitText(ctx, text, box, minSize = MIN_TEXT_SIZE) {
   const maxWidth = Math.max(1, box.width - 4);
   const maxHeight = Math.max(1, box.height - 8);
   let maxSize = Math.min(140, Math.round(maxWidth * 0.088), Math.round(maxHeight * 0.23));
-  maxSize = Math.max(maxSize, MIN_TEXT_SIZE);
-  let low = MIN_TEXT_SIZE;
+  maxSize = Math.max(maxSize, minSize);
+  let low = minSize;
   let high = maxSize;
   let best = null;
   while (low <= high) {
@@ -338,6 +338,54 @@ export function fitText(ctx, text, box) {
     throw new TextFitError("පෙළ දිග වැඩියි. අමතර පණිවිඩය කෙටි කරන්න හෝ පෙළ ස්ථානය විශාල කරන්න.");
   }
   return best;
+}
+
+// Photo/placeholder layouts, tried from the largest photo to the smallest so
+// the donor photo and the whole blessing always fit inside the placeholder.
+const PHOTO_SIDE_RATIOS = [0.44, 0.4, 0.36, 0.32, 0.28, 0.24, 0.2, 0.16];
+const PHOTO_TOP_RATIOS = [0.42, 0.38, 0.34, 0.3, 0.26, 0.22, 0.18];
+
+function tryFit(ctx, text, box, minSize) {
+  try {
+    return fitText(ctx, text, box, minSize);
+  } catch (error) {
+    if (error instanceof TextFitError) return null;
+    throw error;
+  }
+}
+
+function choosePhotoLayout(ctx, text, box) {
+  const gap = Math.max(10, box.width * 0.03);
+  const collect = (minSize) => {
+    const side = [];
+    for (const ratio of PHOTO_SIDE_RATIOS) {
+      const textBox = {
+        x: box.x,
+        y: box.y,
+        width: box.width * (1 - ratio) - gap,
+        height: box.height
+      };
+      if (textBox.width < 80) continue;
+      const layout = tryFit(ctx, text, textBox, minSize);
+      if (layout) side.push({ kind: "side", ratio, textBox, layout, minSize });
+    }
+    if (side.length) return side[0];
+
+    const top = [];
+    for (const ratio of PHOTO_TOP_RATIOS) {
+      const textBox = {
+        x: box.x,
+        y: box.y + box.height * ratio + gap,
+        width: box.width,
+        height: box.height * (1 - ratio) - gap
+      };
+      if (textBox.height < 60) continue;
+      const layout = tryFit(ctx, text, textBox, minSize);
+      if (layout) top.push({ kind: "top", ratio, textBox, layout, minSize });
+    }
+    return top[0] || null;
+  };
+  return collect(MIN_TEXT_SIZE) || collect(20);
 }
 
 function averageLuminance(ctx, box) {
@@ -361,9 +409,6 @@ function averageLuminance(ctx, box) {
   }
   return count ? total / count : 255;
 }
-
-// Share of the placeholder width taken by the donor photo (right side).
-const PHOTO_WIDTH_RATIO = 0.44;
 
 function smoothstep(t) {
   const c = Math.max(0, Math.min(1, t));
@@ -426,20 +471,41 @@ export function renderReceipt(templateCanvas, normalizedRegion, text, photo = nu
   if (box.width < 40 || box.height < 40) {
     throw new TextFitError("පෙළ ස්ථානය කුඩා වැඩියි");
   }
-  // With a donor photo: photo fills the right side of the placeholder and the
-  // text block moves to the left, left-aligned. Without a photo, layout is unchanged.
+  // With a donor photo: find the largest photo/text split that still fits the
+  // whole blessing inside the placeholder. Side-by-side is preferred; a stacked
+  // layout is used when the placeholder is too narrow for a side photo.
   let textAlign = "center";
+  let minTextSize = MIN_TEXT_SIZE;
   if (photo) {
-    const photoWidth = box.width * PHOTO_WIDTH_RATIO;
-    const gap = box.width * 0.03;
-    drawDonorPhoto(ctx, photo, {
-      x: box.x + box.width - photoWidth,
-      y: box.y,
-      width: photoWidth,
-      height: box.height
-    });
-    box = { x: box.x, y: box.y, width: box.width - photoWidth - gap, height: box.height };
-    textAlign = "left";
+    const plan = choosePhotoLayout(ctx, text, box);
+    const ratio = plan ? plan.ratio : 0.16;
+    if (plan && plan.kind === "top") {
+      const photoHeight = box.height * ratio;
+      drawDonorPhoto(ctx, photo, {
+        x: box.x,
+        y: box.y,
+        width: box.width,
+        height: photoHeight
+      });
+      box = plan.textBox;
+      minTextSize = plan.minSize;
+    } else {
+      const photoWidth = box.width * ratio;
+      drawDonorPhoto(ctx, photo, {
+        x: box.x + box.width - photoWidth,
+        y: box.y,
+        width: photoWidth,
+        height: box.height
+      });
+      box = plan ? plan.textBox : {
+        x: box.x,
+        y: box.y,
+        width: box.width - photoWidth - Math.max(10, box.width * 0.03),
+        height: box.height
+      };
+      if (plan) minTextSize = plan.minSize;
+      textAlign = "left";
+    }
   }
   ctx.save();
   ctx.beginPath();
@@ -449,7 +515,7 @@ export function renderReceipt(templateCanvas, normalizedRegion, text, photo = nu
   ctx.fillStyle = color;
   ctx.textAlign = textAlign;
   ctx.textBaseline = "alphabetic";
-  const layout = fitText(ctx, text, box);
+  const layout = fitText(ctx, text, box, minTextSize);
   const totalHeight = layout.height;
   const startY = box.y + (box.height - totalHeight) / 2;
   const leading = (layout.lineHeight - layout.ascent - layout.descent) / 2;
