@@ -316,12 +316,12 @@ function measureLayout(ctx, text, size, maxWidth) {
   };
 }
 
-export function fitText(ctx, text, box) {
+export function fitText(ctx, text, box, minSize = MIN_TEXT_SIZE) {
   const maxWidth = Math.max(1, box.width - 4);
   const maxHeight = Math.max(1, box.height - 8);
   let maxSize = Math.min(140, Math.round(maxWidth * 0.088), Math.round(maxHeight * 0.23));
-  maxSize = Math.max(maxSize, MIN_TEXT_SIZE);
-  let low = MIN_TEXT_SIZE;
+  maxSize = Math.max(maxSize, minSize);
+  let low = minSize;
   let high = maxSize;
   let best = null;
   while (low <= high) {
@@ -338,6 +338,54 @@ export function fitText(ctx, text, box) {
     throw new TextFitError("පෙළ දිග වැඩියි. අමතර පණිවිඩය කෙටි කරන්න හෝ පෙළ ස්ථානය විශාල කරන්න.");
   }
   return best;
+}
+
+// Photo/placeholder layouts, tried from the largest photo to the smallest so
+// the donor photo and the whole blessing always fit inside the placeholder.
+const PHOTO_SIDE_RATIOS = [0.44, 0.4, 0.36, 0.32, 0.28, 0.24, 0.2, 0.16];
+const PHOTO_TOP_RATIOS = [0.42, 0.38, 0.34, 0.3, 0.26, 0.22, 0.18];
+
+function tryFit(ctx, text, box, minSize) {
+  try {
+    return fitText(ctx, text, box, minSize);
+  } catch (error) {
+    if (error instanceof TextFitError) return null;
+    throw error;
+  }
+}
+
+function choosePhotoLayout(ctx, text, box) {
+  const gap = Math.max(10, box.width * 0.03);
+  const collect = (minSize) => {
+    const side = [];
+    for (const ratio of PHOTO_SIDE_RATIOS) {
+      const textBox = {
+        x: box.x,
+        y: box.y,
+        width: box.width * (1 - ratio) - gap,
+        height: box.height
+      };
+      if (textBox.width < 80) continue;
+      const layout = tryFit(ctx, text, textBox, minSize);
+      if (layout) side.push({ kind: "side", ratio, textBox, layout, minSize });
+    }
+    if (side.length) return side[0];
+
+    const top = [];
+    for (const ratio of PHOTO_TOP_RATIOS) {
+      const textBox = {
+        x: box.x,
+        y: box.y + box.height * ratio + gap,
+        width: box.width,
+        height: box.height * (1 - ratio) - gap
+      };
+      if (textBox.height < 60) continue;
+      const layout = tryFit(ctx, text, textBox, minSize);
+      if (layout) top.push({ kind: "top", ratio, textBox, layout, minSize });
+    }
+    return top[0] || null;
+  };
+  return collect(MIN_TEXT_SIZE) || collect(20);
 }
 
 function averageLuminance(ctx, box) {
@@ -362,7 +410,51 @@ function averageLuminance(ctx, box) {
   return count ? total / count : 255;
 }
 
-export function renderReceipt(templateCanvas, normalizedRegion, text) {
+function smoothstep(t) {
+  const c = Math.max(0, Math.min(1, t));
+  return c * c * (3 - 2 * c);
+}
+
+// Fills the area with the donor photo, right-aligned, and feathers all edges so
+// the border blends into the poster. The crop is centred horizontally and biased
+// upwards so the subject sits in the middle with the head kept in frame.
+function drawDonorPhoto(ctx, photo, area) {
+  const w = Math.max(1, Math.round(area.width));
+  const h = Math.max(1, Math.round(area.height));
+  const pw = photo.naturalWidth || photo.width;
+  const ph = photo.naturalHeight || photo.height;
+  const scale = Math.max(w / pw, h / ph);
+  const sw = w / scale;
+  const sh = h / scale;
+  const sx = (pw - sw) / 2;
+  const sy = (ph - sh) * 0.35;
+
+  const work = document.createElement("canvas");
+  work.width = w;
+  work.height = h;
+  const wctx = work.getContext("2d", { willReadFrequently: true });
+  wctx.imageSmoothingEnabled = true;
+  wctx.imageSmoothingQuality = "high";
+  wctx.drawImage(photo, sx, sy, sw, sh, 0, 0, w, h);
+
+  const feather = Math.max(8, Math.min(w, h) * 0.16);
+  const image = wctx.getImageData(0, 0, w, h);
+  const data = image.data;
+  for (let y = 0; y < h; y++) {
+    const dy = Math.min(y + 0.5, h - y - 0.5);
+    for (let x = 0; x < w; x++) {
+      const dx = Math.min(x + 0.5, w - x - 0.5);
+      const alpha = smoothstep(Math.min(dx, dy) / feather);
+      const i = (y * w + x) * 4 + 3;
+      data[i] = Math.round(data[i] * alpha);
+    }
+  }
+  wctx.putImageData(image, 0, 0);
+
+  ctx.drawImage(work, area.x, area.y);
+}
+
+export function renderReceipt(templateCanvas, normalizedRegion, text, photo = null) {
   const region = normalizeRegion(normalizedRegion);
   const output = document.createElement("canvas");
   output.width = templateCanvas.width;
@@ -370,7 +462,7 @@ export function renderReceipt(templateCanvas, normalizedRegion, text) {
   const ctx = output.getContext("2d", { willReadFrequently: true });
   ctx.drawImage(templateCanvas, 0, 0);
 
-  const box = {
+  let box = {
     x: region.left * output.width,
     y: region.top * output.height,
     width: (region.right - region.left) * output.width,
@@ -379,23 +471,59 @@ export function renderReceipt(templateCanvas, normalizedRegion, text) {
   if (box.width < 40 || box.height < 40) {
     throw new TextFitError("පෙළ ස්ථානය කුඩා වැඩියි");
   }
+  // With a donor photo: find the largest photo/text split that still fits the
+  // whole blessing inside the placeholder. Side-by-side is preferred; a stacked
+  // layout is used when the placeholder is too narrow for a side photo.
+  let textAlign = "center";
+  let minTextSize = MIN_TEXT_SIZE;
+  if (photo) {
+    const plan = choosePhotoLayout(ctx, text, box);
+    const ratio = plan ? plan.ratio : 0.16;
+    if (plan && plan.kind === "top") {
+      const photoHeight = box.height * ratio;
+      drawDonorPhoto(ctx, photo, {
+        x: box.x,
+        y: box.y,
+        width: box.width,
+        height: photoHeight
+      });
+      box = plan.textBox;
+      minTextSize = plan.minSize;
+    } else {
+      const photoWidth = box.width * ratio;
+      drawDonorPhoto(ctx, photo, {
+        x: box.x + box.width - photoWidth,
+        y: box.y,
+        width: photoWidth,
+        height: box.height
+      });
+      box = plan ? plan.textBox : {
+        x: box.x,
+        y: box.y,
+        width: box.width - photoWidth - Math.max(10, box.width * 0.03),
+        height: box.height
+      };
+      if (plan) minTextSize = plan.minSize;
+      textAlign = "left";
+    }
+  }
   ctx.save();
   ctx.beginPath();
   ctx.rect(box.x, box.y, box.width, box.height);
   ctx.clip();
   const color = averageLuminance(ctx, box) > 145 ? TEXT_DARK : TEXT_LIGHT;
   ctx.fillStyle = color;
-  ctx.textAlign = "center";
+  ctx.textAlign = textAlign;
   ctx.textBaseline = "alphabetic";
-  const layout = fitText(ctx, text, box);
+  const layout = fitText(ctx, text, box, minTextSize);
   const totalHeight = layout.height;
   const startY = box.y + (box.height - totalHeight) / 2;
   const leading = (layout.lineHeight - layout.ascent - layout.descent) / 2;
   let baseline = startY + leading + layout.ascent;
-  const centerX = box.x + box.width / 2;
+  const anchorX = textAlign === "left" ? box.x : box.x + box.width / 2;
   ctx.font = fontString(layout.size);
   for (const line of layout.lines) {
-    if (line) ctx.fillText(line, centerX, baseline);
+    if (line) ctx.fillText(line, anchorX, baseline);
     baseline += layout.lineHeight;
   }
   ctx.restore();
@@ -422,7 +550,28 @@ export function canvasToJpegBlob(canvas, quality = 0.95) {
   return canvasToBlob(flat, "image/jpeg", quality);
 }
 
+// The Android WebView wrapper exposes window.PnmAndroid so that saves and
+// shares use the native file APIs instead of blob downloads.
+export function nativeBridge() {
+  const bridge = typeof window !== "undefined" ? window.PnmAndroid : null;
+  return bridge && typeof bridge.saveFile === "function" ? bridge : null;
+}
+
+export function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("ගොනුව කියවිය නොහැක"));
+    reader.onload = () => resolve(String(reader.result).split(",")[1] || "");
+    reader.readAsDataURL(blob);
+  });
+}
+
 export function downloadBlob(blob, filename) {
+  const bridge = nativeBridge();
+  if (bridge) {
+    blobToBase64(blob).then((data) => bridge.saveFile(data, filename, blob.type || "application/octet-stream"));
+    return;
+  }
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;

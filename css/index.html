@@ -37,6 +37,7 @@
 
     <main class="app-main">
       <section id="activationView" class="activation-view">
+        <button id="closeActivationBtn" class="btn btn-quiet btn-small back-btn" type="button">← ආපසු</button>
         <div class="activation-intro">
           <p class="kicker">එක් වරක් සක්‍රීය කරන්න</p>
           <h2>ඔබගේ පුණ්‍යානුමෝදනා පත් <span>තත්පර කිහිපයකින්</span></h2>
@@ -105,7 +106,15 @@
             <h2>අලුත් පත් සාදන්න</h2>
             <p class="intro-copy">පෝස්ටරය තෝරා, විස්තර පුරවා, පත සාදන්න.</p>
           </div>
-          <span class="status-pill"><span></span>සක්‍රීයයි</span>
+          <span class="status-pill"><span></span><span id="statusText">නොමිලේ</span></span>
+        </div>
+
+        <div class="card usage-card">
+          <div>
+            <strong id="usageTitle"></strong>
+            <p id="usageDetail" class="hint"></p>
+          </div>
+          <button id="openActivationBtn" class="btn btn-gold btn-small" type="button" hidden>සක්‍රීය කරන්න</button>
         </div>
 
         <form id="receiptForm" novalidate>
@@ -165,6 +174,30 @@
                   </label>
                 </div>
               </div>
+              <div class="field">
+                <span class="field-label">වැඩිහිටියෙක් / දරුවෙක්</span>
+                <div class="choice-grid">
+                  <label class="choice">
+                    <input id="ageAdult" type="radio" name="age" value="adult" checked>
+                    <span class="choice-body"><span class="choice-dot"></span><span><b>වැඩිහිටියෙක්</b><small>මහතා / මහත්මිය</small></span></span>
+                  </label>
+                  <label class="choice">
+                    <input id="ageChild" type="radio" name="age" value="child">
+                    <span class="choice-body"><span class="choice-dot"></span><span><b>දරුවෙක්</b><small>පුතණුවන් / දියණිය</small></span></span>
+                  </label>
+                </div>
+              </div>
+              <div class="field photo-field">
+                <span class="field-label">දායකයාගේ ඡායාරූපය <small>(අවශ්‍ය නම් පමණි)</small></span>
+                <div class="photo-picker">
+                  <div id="photoPreview" class="photo-preview" hidden><img id="photoPreviewImg" alt="දායකයාගේ ඡායාරූපය"></div>
+                  <div class="button-row">
+                    <button id="donorPhotoBtn" class="btn btn-quiet btn-small" type="button">ඡායාරූපය එක් කරන්න</button>
+                    <button id="recropPhotoBtn" class="btn btn-quiet btn-small" type="button" hidden>නැවත කපන්න</button>
+                    <button id="removePhotoBtn" class="btn btn-quiet btn-small" type="button" hidden>ඉවත් කරන්න</button>
+                  </div>
+                </div>
+              </div>
             </section>
           </div>
 
@@ -188,10 +221,30 @@
             <p class="pirith-url">🔗 <span>https://punyanumodana-pirith-piyasa.vercel.app/</span></p>
           </section>
 
+          <section class="card dharma-card" id="dharmaCard">
+            <div class="pirith-heading">
+              <span class="dharma-mark" aria-hidden="true">☸</span>
+              <div>
+                <p class="eyebrow">05 · DHARMA VIMANSA</p>
+                <h3>පුණ්‍යානුමෝදනා ධර්ම විමංසා</h3>
+              </div>
+            </div>
+            <label class="pirith-option dharma-option" for="includeDharma">
+              <input id="includeDharma" name="includeDharma" type="checkbox" aria-describedby="dharmaHelp">
+              <span class="pirith-check" aria-hidden="true">✓</span>
+              <span class="pirith-copy">
+                <b>PDF එකේ තෙවැනි පිටුව ලෙස එක් කරන්න</b>
+                <small>ධර්ම විමංසා වෙබ් අඩවියට පිවිසෙන ලස්සන පිටුවක් PDF එකට එකතු වේ.</small>
+              </span>
+            </label>
+            <p id="dharmaHelp" class="pirith-help">මෙය තෝරාගත් විට පමණක් PDF එකට ධර්ම විමංසා පිටුව එකතු වේ. පිරිත් පියස ද තෝරා ඇත්නම් මෙය තෙවැනි පිටුව වේ.</p>
+            <p class="pirith-url">🔗 <span>https://punnyanumodana-dharma-vimansa.vercel.app/</span></p>
+          </section>
+
           <section class="card manual-card">
             <div class="card-heading">
               <div>
-                <p class="eyebrow">04 · OPTIONAL</p>
+                <p class="eyebrow">06 · OPTIONAL</p>
                 <h3>අමතර පණිවිඩය <span class="optional">අවශ්‍ය නම් පමණි</span></h3>
               </div>
               <span id="manualCount" class="meta-label">0 / 1400</span>
@@ -236,13 +289,14 @@
             <div class="action-group">
               <span class="action-label">බෙදාගන්න සහ මුද්‍රණය</span>
               <div class="action-row">
-                <button id="whatsappBtn" class="btn btn-quiet" type="button">WhatsApp</button>
+                <button id="whatsappPdfBtn" class="btn btn-quiet" type="button">WhatsApp PDF</button>
+                <button id="whatsappBtn" class="btn btn-quiet" type="button">WhatsApp PNG</button>
                 <button id="shareBtn" class="btn btn-quiet" type="button">Share</button>
                 <button id="printBtn" class="btn btn-quiet" type="button">Print</button>
               </div>
             </div>
           </div>
-          <p id="resultHint" class="hint">PNG එක Photos/Files තුළද, PDF එක A4 පිටුවක් ලෙසද සුරකින්න පුළුවන්. පිරිත් පියස තෝරා ඇත්නම් PDF එක පිටු දෙකක් වේ.</p>
+          <p id="resultHint" class="hint">PNG එක Photos/Files තුළද, PDF එක A4 පිටු ලෙසද සුරකින්න පුළුවන්. පිරිත් පියස හෝ ධර්ම විමංසා තෝරා ඇත්නම් PDF එක පිටු 2–3ක් වේ.</p>
         </section>
       </section>
     </main>
@@ -260,6 +314,7 @@
   </div>
   <div id="printArea" aria-hidden="true"><img id="printImage" alt=""></div>
   <input id="templateInput" type="file" accept="image/*" hidden>
+  <input id="donorPhotoInput" type="file" accept="image/*" hidden>
 
   <noscript>
     <div class="noscript">මෙම ඇප් එක භාවිත කිරීමට JavaScript සක්‍රීය කරන්න.</div>
