@@ -88,6 +88,7 @@ const state = {
 };
 
 let toastTimer = null;
+let pdfRefreshTimer = null;
 let modalCleanup = null;
 let dragState = null;
 let regionWorking = null;
@@ -439,8 +440,14 @@ function setupStaticEvents() {
   $("editBtn").addEventListener("click", editReceipt);
   $("headerInstallBtn").addEventListener("click", showInstallGuide);
   $("manualParagraph").addEventListener("input", updateManualCount);
-  $("includePirith").addEventListener("change", updatePirithOption);
-  $("includeDharma").addEventListener("change", updateDharmaOption);
+  $("includePirith").addEventListener("change", () => {
+    updatePirithOption();
+    schedulePdfRefresh();
+  });
+  $("includeDharma").addEventListener("change", () => {
+    updateDharmaOption();
+    schedulePdfRefresh();
+  });
   updatePirithOption();
   updateDharmaOption();
   window.addEventListener("online", updateNetworkBadge);
@@ -454,6 +461,18 @@ function updatePirithOption() {
 
 function updateDharmaOption() {
   $("dharmaCard").classList.toggle("is-checked", $("includeDharma").checked);
+}
+
+// Rebuild the PDF in the background after an option changes so the share
+// button can open the system sheet immediately inside the same tap.
+function schedulePdfRefresh() {
+  if (!state.result) return;
+  state.pdfBlob = null;
+  state.pdfKey = "";
+  window.clearTimeout(pdfRefreshTimer);
+  pdfRefreshTimer = window.setTimeout(() => {
+    if (state.result) preparePdf(state.resultVersion);
+  }, 200);
 }
 
 function pirithSelected() {
@@ -1269,16 +1288,38 @@ function shareCaption() {
   return "පුණ්‍යානුමෝදනා පත";
 }
 
-/** Opens the WhatsApp app directly (not the generic share sheet). */
-function openWhatsApp(caption) {
-  const text = encodeURIComponent(caption || "පුණ්‍යානුමෝදනා පත");
-  const web = "https://wa.me/?text=" + text;
-  const android = /Android/i.test(navigator.userAgent || "");
-  window.location.href = android
-    ? "intent://send?text=" + text +
-      "#Intent;scheme=whatsapp;package=com.whatsapp;S.browser_fallback_url=" +
-      encodeURIComponent(web) + ";end"
-    : web;
+function canShareFiles(file) {
+  if (typeof navigator.share !== "function") return false;
+  if (!navigator.canShare) return true;
+  try {
+    return Boolean(navigator.canShare({ files: [file] }));
+  } catch (error) {
+    return false;
+  }
+}
+
+/**
+ * Sends the real file, not just a text link. A WhatsApp deep link can only
+ * carry text; attaching a document needs the system share sheet. The Android
+ * app uses its native bridge, which opens WhatsApp directly with the file.
+ */
+async function shareFileToWhatsApp(blob, file, caption) {
+  if (nativeBridge()) {
+    await shareNative(blob, file.name, caption, true);
+    return;
+  }
+  if (canShareFiles(file)) {
+    try {
+      await navigator.share({ files: [file], title: "පුණ්‍යානුමෝදනා පත", text: caption });
+    } catch (error) {
+      if (error && error.name === "AbortError") return;
+      downloadBlob(blob, file.name);
+      showToast("Share කිරීමට නොහැක. ගොනුව බාගත කළා; WhatsApp එකෙන් අමුණන්න.");
+    }
+    return;
+  }
+  downloadBlob(blob, file.name);
+  showToast("මෙම browser එකේ ගොනු කෙළින්ම share කළ නොහැක. බාගත කළ ගොනුව WhatsApp එකෙන් අමුණන්න.");
 }
 
 async function shareWhatsApp() {
@@ -1286,14 +1327,7 @@ async function shareWhatsApp() {
   try {
     const blob = await ensurePng();
     const file = new File([blob], timestampName("png"), { type: "image/png" });
-    const caption = shareCaption();
-    if (nativeBridge()) {
-      await shareNative(blob, file.name, caption, true);
-      return;
-    }
-    downloadBlob(blob, file.name);
-    showToast("WhatsApp විවෘත වේ. PNG එක Downloads/Files වලින් අමුණන්න.");
-    openWhatsApp(caption);
+    await shareFileToWhatsApp(blob, file, shareCaption());
   } catch (error) {
     if (error && error.name === "AbortError") return;
     showToast(error.message || "WhatsApp share කිරීමට නොහැක.");
@@ -1314,14 +1348,7 @@ async function shareWhatsAppPdf() {
   setBusy(false);
   try {
     const file = new File([blob], timestampName("pdf"), { type: "application/pdf" });
-    const caption = shareCaption();
-    if (nativeBridge()) {
-      await shareNative(blob, file.name, caption, true);
-      return;
-    }
-    downloadBlob(blob, file.name);
-    showToast("WhatsApp විවෘත වේ. PDF එක Downloads/Files වලින් අමුණන්න.");
-    openWhatsApp(caption);
+    await shareFileToWhatsApp(blob, file, shareCaption());
   } catch (error) {
     if (error && error.name === "AbortError") return;
     showToast(error.message || "WhatsApp share කිරීමට නොහැක.");
