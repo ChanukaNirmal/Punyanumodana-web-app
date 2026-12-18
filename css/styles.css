@@ -220,6 +220,24 @@ img { max-width: 100%; }
 .site-link-dharma::before { background: linear-gradient(180deg, #c9a227, #164a43); }
 .site-link-dharma .site-link-mark { color: #164a43; border-color: rgba(22, 74, 67, 0.45); }
 .site-link-dharma .site-link-go { color: #164a43; }
+/* Pro shortcut: shown only after the app has been activated. */
+.site-link-pro {
+  grid-column: 1 / -1;
+  border-color: rgba(213, 160, 33, 0.70);
+  background:
+    radial-gradient(340px 120px at 100% 0%, rgba(244, 213, 122, 0.55), transparent 70%),
+    linear-gradient(135deg, #fffdf6 0%, #fbecc4 100%);
+  box-shadow: 0 14px 30px rgba(100, 18, 31, 0.13);
+}
+.site-link-pro::before { background: linear-gradient(180deg, var(--maroon), var(--gold)); }
+.site-link-pro .site-link-mark {
+  color: var(--maroon-dark);
+  background: linear-gradient(135deg, var(--gold-light), var(--gold));
+  border-color: rgba(100, 18, 31, 0.25);
+}
+.site-link-pro .site-link-copy small { color: var(--maroon); }
+.site-link-pro .site-link-copy b { font-size: 16px; }
+.site-link-pro .site-link-go { color: var(--maroon); font-weight: 700; }
 .app-main { display: block; }
 .kicker {
   margin: 0 0 12px;

@@ -241,6 +241,13 @@ function applyActivation(requestKey, approval) {
   state.activated = true;
   const field = $("requestKey");
   if (field) field.textContent = requestKey;
+  updateProLink();
+}
+
+// The Pro shortcut at the top of the app is reserved for activated users.
+function updateProLink() {
+  const link = $("proSiteLink");
+  if (link) link.hidden = !state.activated;
 }
 
 function requestPersistentStorage() {
@@ -546,6 +553,7 @@ function canGenerate() {
 function refreshUsageUi() {
   const remaining = Math.max(0, FREE_GENERATION_LIMIT - readUsageCount());
   const button = $("openActivationBtn");
+  updateProLink();
   $("statusText").textContent = state.activated ? "සක්‍රීයයි" : "නොමිලේ";
   if (state.activated) {
     $("usageTitle").textContent = "සක්‍රීය කර ඇත — අසීමිත පත්";
