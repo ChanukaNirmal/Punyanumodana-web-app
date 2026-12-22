@@ -20,8 +20,8 @@ export const DHARMA_LINK_RECT = Object.freeze({
 });
 
 export function dharmaGreeting(name, female, child = false) {
-  return "පින්වත් " + String(name || "").trim() + " " +
-    personTerms({ female, child }).address + ",";
+  const recipient = String(name || "").trim();
+  return recipient ? "පින්වත් " + recipient + " " + personTerms({ female, child }).address + "," : "පින්වත් ඔබට,";
 }
 
 export function buildDharmaCaption(name, female, child = false) {

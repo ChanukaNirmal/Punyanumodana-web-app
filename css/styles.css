@@ -555,7 +555,7 @@ img { max-width: 100%; }
   font-size: 12.5px;
   font-weight: 700;
 }
-input[type="text"], .manual-card textarea, .approval-input {
+input[type="text"], .manual-card textarea, .full-paragraph-field textarea, .approval-input {
   -webkit-appearance: none;
   appearance: none;
 }
@@ -631,6 +631,17 @@ input[aria-invalid="true"] { border-color: var(--danger); }
   background: var(--gold-light);
 }
 .choice input:focus-visible + .choice-body { outline: 2px solid var(--maroon); outline-offset: 2px; }
+.receipt-text-mode, .donor-fields { min-inline-size: 0; padding: 0; border: 0; margin-inline: 0; }
+.donor-fields { margin-block: 0; }
+.receipt-text-mode .choice-body b, .full-paragraph-field :is(label, .hint, .field-error) { font-size: 14px; }
+.donor-fields:disabled :is(input[type="text"], .choice-body, button) {
+  background: var(--cream-deep);
+  color: var(--ink-soft);
+  box-shadow: none;
+  border-color: var(--line-strong);
+  cursor: not-allowed;
+}
+.donor-fields:disabled .choice { cursor: not-allowed; }
 .manual-card { margin-top: 20px; }
 .restore-box {
   margin: 16px 0 4px;
@@ -682,7 +693,7 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 }
 #transferInput { font-size: 16px; }
 .transfer-save .btn { margin-top: 8px; }
-.manual-card textarea {
+.manual-card textarea, .full-paragraph-field textarea {
   display: block;
   width: 100%;
   min-height: 128px;
@@ -696,6 +707,9 @@ input[aria-invalid="true"] { border-color: var(--danger); }
   line-height: 1.7;
   outline: none;
 }
+.full-paragraph-field textarea::placeholder { color: var(--ink-soft); }
+.full-paragraph-field textarea[aria-invalid="true"] { border-color: var(--danger); }
+.full-paragraph-field textarea:focus-visible { outline: 2px solid var(--maroon); outline-offset: 2px; }
 .optional {
   display: inline-block;
   margin-left: 4px;

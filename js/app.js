@@ -446,7 +446,15 @@ function setupStaticEvents() {
   $("printBtn").addEventListener("click", printPoster);
   $("editBtn").addEventListener("click", editReceipt);
   $("headerInstallBtn").addEventListener("click", showInstallGuide);
+  $("autoTextMode").addEventListener("change", updateTextMode);
+  $("manualTextMode").addEventListener("change", updateTextMode);
+  $("fullParagraph").addEventListener("input", () => {
+    const field = $("fullParagraph");
+    if (field.hasAttribute("aria-invalid") && field.value.trim()) clearFieldErrors();
+  });
   $("manualParagraph").addEventListener("input", updateManualCount);
+  updateTextMode();
+  updateManualCount();
   $("includePirith").addEventListener("change", () => {
     updatePirithOption();
     schedulePdfRefresh();
@@ -460,6 +468,17 @@ function setupStaticEvents() {
   window.addEventListener("online", updateNetworkBadge);
   window.addEventListener("offline", updateNetworkBadge);
   updateNetworkBadge();
+}
+
+function updateTextMode() {
+  const manual = $("manualTextMode").checked;
+  $("donorDetails").disabled = manual;
+  $("donorPhotoInput").disabled = manual;
+  $("fullParagraphField").hidden = !manual;
+  $("fullParagraph").disabled = !manual;
+  $("additionalMessageCard").hidden = manual;
+  $("manualParagraph").disabled = manual;
+  clearFieldErrors();
 }
 
 function updatePirithOption() {
@@ -483,19 +502,21 @@ function schedulePdfRefresh() {
 }
 
 function pirithSelected() {
-  return $("includePirith").checked && Boolean(state.donor);
+  return $("includePirith").checked && Boolean(state.result);
 }
 
 function dharmaSelected() {
-  return $("includeDharma").checked && Boolean(state.donor);
+  return $("includeDharma").checked && Boolean(state.result);
 }
 
 function pirithCaption() {
-  return buildPirithCaption(state.donor.name, state.donor.female, state.donor.child);
+  const { name, female, child } = state.donor ?? {};
+  return buildPirithCaption(name, female, child);
 }
 
 function dharmaCaption() {
-  return buildDharmaCaption(state.donor.name, state.donor.female, state.donor.child);
+  const { name, female, child } = state.donor ?? {};
+  return buildDharmaCaption(name, female, child);
 }
 
 function populateDonationHelp() {
@@ -1060,7 +1081,7 @@ function setFieldError(inputId, errorId, message) {
 }
 
 function clearFieldErrors() {
-  for (const pair of [["donorName", "nameError"], ["donation", "donationError"]]) {
+  for (const pair of [["donorName", "nameError"], ["donation", "donationError"], ["fullParagraph", "fullParagraphError"]]) {
     const input = $(pair[0]);
     const error = $(pair[1]);
     if (input) input.removeAttribute("aria-invalid");
@@ -1082,30 +1103,22 @@ function showGenerateError(message) {
 async function onGenerate(event) {
   event.preventDefault();
   clearFieldErrors();
-  const name = $("donorName").value.trim();
-  const donation = $("donation").value.trim();
-  const gender = document.querySelector("input[name=gender]:checked");
-  const female = gender ? gender.value === "female" : false;
-  const age = document.querySelector("input[name=age]:checked");
-  const child = age ? age.value === "child" : false;
-  const manual = $("manualParagraph").value.trim();
-  let valid = true;
-  if (!name) {
-    setFieldError("donorName", "nameError", "දායකයාගේ නම ඇතුළත් කරන්න.");
-    valid = false;
-  }
-  if (!donation) {
-    setFieldError("donation", "donationError", "දායකත්වය ඇතුළත් කරන්න.");
-    valid = false;
-  }
-  if (!gender) {
-    showGenerateError("කරුණාකර පිරිමි හෝ ගැහැණු තෝරන්න.");
-    valid = false;
-  }
-  if (!valid) {
-    const target = !name ? $("donorName") : !donation ? $("donation") : $("genderMale");
-    target.focus();
-    return;
+  let text;
+  let donor = null;
+  if ($("manualTextMode").checked) {
+    const field = $("fullParagraph");
+    text = field.value.trim();
+    if (!text) {
+      setFieldError("fullParagraph", "fullParagraphError", "පුණ්‍යානුමෝදනා ඡේදය ඇතුළත් කරන්න.");
+      field.focus();
+      return;
+    }
+  } else {
+    const details = readAutomaticReceipt();
+    if (!details) return;
+    const { name, female, child } = details;
+    donor = { name, female, child };
+    text = buildReceiptText({ ...details, manualParagraph: $("manualParagraph").value });
   }
   if (!canGenerate()) {
     showGenerateError("නොමිලේ පත් " + FREE_GENERATION_LIMIT + " අවසන්. දිගටම පත් සෑදීමට ඇප් එක සක්‍රීය කරන්න.");
@@ -1122,10 +1135,9 @@ async function onGenerate(event) {
   try {
     await ensureFont();
     await nextPaint();
-    const text = buildReceiptText({ name, donation, female, child, manualParagraph: manual });
-    const rendered = renderReceipt(state.templateCanvas, state.region, text, state.photo);
+    const rendered = renderReceipt(state.templateCanvas, state.region, text, donor ? state.photo : null);
     state.result = rendered;
-    state.donor = { name, female, child };
+    state.donor = donor;
     state.pngBlob = null;
     state.pdfBlob = null;
     state.resultVersion += 1;
@@ -1153,6 +1165,21 @@ async function onGenerate(event) {
   } finally {
     setBusy(false);
   }
+}
+
+function readAutomaticReceipt() {
+  const name = $("donorName").value.trim();
+  const donation = $("donation").value.trim();
+  const gender = document.querySelector("input[name=gender]:checked");
+  const age = document.querySelector("input[name=age]:checked");
+  if (!name) setFieldError("donorName", "nameError", "දායකයාගේ නම ඇතුළත් කරන්න.");
+  if (!donation) setFieldError("donation", "donationError", "දායකත්වය ඇතුළත් කරන්න.");
+  if (!gender) showGenerateError("කරුණාකර පිරිමි හෝ ගැහැණු තෝරන්න.");
+  if (!name || !donation || !gender) {
+    $(!name ? "donorName" : !donation ? "donation" : "genderMale").focus();
+    return null;
+  }
+  return { name, donation, female: gender.value === "female", child: age?.value === "child" };
 }
 
 function nextPaint() {
@@ -1201,19 +1228,21 @@ async function savePng() {
 }
 
 async function buildPdf(withPirith, withDharma) {
+  const { canvas } = state.result;
+  const { name, female, child } = state.donor ?? {};
   await nextPaint();
-  const pages = [{ canvas: state.result.canvas }];
+  const pages = [{ canvas }];
   if (withPirith) {
     await ensureFont();
     pages.push({
-      canvas: renderPirithPage(state.donor.name, state.donor.female, state.donor.child),
+      canvas: renderPirithPage(name, female, child),
       links: [{ ...PIRITH_LINK_RECT, url: PIRITH_URL }]
     });
   }
   if (withDharma) {
     await ensureFont();
     pages.push({
-      canvas: renderDharmaPage(state.donor.name, state.donor.female, state.donor.child),
+      canvas: renderDharmaPage(name, female, child),
       links: [{ ...DHARMA_LINK_RECT, url: DHARMA_URL }]
     });
   }
@@ -1393,8 +1422,7 @@ async function printPoster() {
 }
 
 function editReceipt() {
-  $("receiptForm").scrollIntoView({ behavior: "smooth", block: "start" });
-  window.setTimeout(() => $("donorName").focus(), 350);
+  $($("manualTextMode").checked ? "fullParagraph" : "donorName").focus();
 }
 
 function setBusy(on, message) {
