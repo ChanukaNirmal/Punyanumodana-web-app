@@ -165,9 +165,29 @@
               <div class="card-heading">
                 <div>
                   <p class="eyebrow">02 · DETAILS</p>
-                  <h3>දායක විස්තර</h3>
+                  <h3>පුණ්‍යානුමෝදනා ඡේදය</h3>
                 </div>
               </div>
+              <fieldset class="field receipt-text-mode">
+                <legend class="sr-only">ඡේදය සකස් කරන ක්‍රමය</legend>
+                <div class="choice-grid">
+                  <label class="choice">
+                    <input id="autoTextMode" type="radio" name="textMode" value="auto" checked>
+                    <span class="choice-body"><span class="choice-dot" aria-hidden="true"></span><span><b>ස්වයංක්‍රීයව සකසන්න</b></span></span>
+                  </label>
+                  <label class="choice">
+                    <input id="manualTextMode" type="radio" name="textMode" value="manual">
+                    <span class="choice-body"><span class="choice-dot" aria-hidden="true"></span><span><b>සම්පූර්ණයෙන් අතින් ලියන්න</b></span></span>
+                  </label>
+                </div>
+              </fieldset>
+              <div id="fullParagraphField" class="field full-paragraph-field" hidden>
+                <label for="fullParagraph">ඔබේ පුණ්‍යානුමෝදනා ඡේදය</label>
+                <textarea id="fullParagraph" name="fullParagraph" rows="7" required disabled aria-describedby="fullParagraphHelp fullParagraphError" placeholder="සම්පූර්ණ ඡේදය මෙහි ලියන්න හෝ අලවන්න."></textarea>
+                <p id="fullParagraphHelp" class="hint">දායක විස්තර අක්‍රීයයි. පතට එක් වන්නේ ඔබ මෙහි ලියන පෙළ පමණි.</p>
+                <p id="fullParagraphError" class="field-error" role="alert" hidden></p>
+              </div>
+              <fieldset id="donorDetails" class="donor-fields" aria-label="දායක විස්තර">
               <div class="field">
                 <label for="donorName">දායකයාගේ නම</label>
                 <input id="donorName" name="donorName" type="text" maxlength="160" autocomplete="name" placeholder="උදා: චනුක ප්‍රදීප්" enterkeyhint="next">
@@ -216,6 +236,7 @@
                   </div>
                 </div>
               </div>
+              </fieldset>
             </section>
           </div>
 
@@ -259,7 +280,7 @@
             <p class="pirith-url">🔗 <span>https://punnyanumodana-dharma-vimansa.vercel.app/</span></p>
           </section>
 
-          <section class="card manual-card">
+          <section id="additionalMessageCard" class="card manual-card">
             <div class="card-heading">
               <div>
                 <p class="eyebrow">06 · OPTIONAL</p>

@@ -24,7 +24,8 @@ export function pirithHonorific(female, child = false) {
 }
 
 export function buildPirithGreeting(name, female, child = false) {
-  return "පින්වත් " + String(name || "").trim() + " " + pirithHonorific(female, child) + ",";
+  const recipient = String(name || "").trim();
+  return recipient ? "පින්වත් " + recipient + " " + pirithHonorific(female, child) + "," : "පින්වත් ඔබට,";
 }
 
 export function buildPirithCaption(name, female, child = false) {
