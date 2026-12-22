@@ -1,1 +1,10 @@
-{}
+{
+  "description": "Create customizable donor acknowledgment sections by manually entering donor names, contribution amounts, gender, and other details.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}
